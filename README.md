@@ -17,6 +17,7 @@ CPU 9%     GPU 19%    ↑ 15.8 KB/s    21.5 / 31.1 GB   GPU 80 W
 | RAM | Memory in use |
 | CPU / GPU W | How much power the processor and graphics card are drawing |
 | 🖱 ⌨ 🎧 | Battery level of wireless devices that report it |
+| FPS 144 / 1% 98 | Average FPS and 1% low (average of the slowest 1% of frames) of the game in front, over the last 10 seconds. Off by default: turn it on under **Show → FPS**; it shows — while no game is presenting frames |
 
 ---
 
@@ -39,6 +40,7 @@ That's it. The stats appear on your taskbar, and the app starts automatically wi
 Everything is in the **TaskbarStats icon** in the hidden-icons area (the **^** arrow next to the clock). Right-click it:
 
 - **Show**: pick which stats appear (CPU, GPU, download/upload, RAM, power, device batteries).
+- **Display**: which monitor shows the stats.
 - **Start with Windows**: on or off.
 - **Exit**
 
@@ -46,6 +48,9 @@ Other things worth knowing:
 
 - Hover over the stats to see the full name of each battery device.
 - Right-clicking the stats themselves does nothing, on purpose.
+- FPS works for DirectX games (DX9/10/11/12) and only shows while the taskbar is visible, since the stats hide during fullscreen games. Apps that draw from a helper process (browsers, Electron apps) aren't counted. It reads Windows' own frame events, only for the app in front, and uses nothing while it is off.
+- The stats fit themselves into the free space between your pinned apps and the system tray, on any taskbar layout. If space is tight they switch from two roomy rows to three compact rows (watts go under each temperature and usage), tighten up, and only then drop the least important columns instead of overlapping your apps.
+- With several monitors, choose where they appear under **Display** in the tray menu (the main display by default). Each display uses its own taskbar and scaling.
 - If your taskbar auto-hides, the stats hide and appear with it.
 - The stats hide during fullscreen games and videos.
 
@@ -55,7 +60,7 @@ Other things worth knowing:
 
 - **No internet.** The app never sends or downloads anything.
 - **Read-only.** It only *reads* temperatures, usage and battery levels. It never changes fan speeds, clock speeds, voltages or device settings.
-- **Light.** It uses about 0.2% CPU and 30 MB of memory.
+- **Light.** About 0.05% CPU and 25–30 MB of private memory while showing everything (measured: see [PERFORMANCE.md](PERFORMANCE.md)).
 - **Open source.** Everything it does is in this repository, so you can check it yourself.
 
 ### Why does it ask for admin?
