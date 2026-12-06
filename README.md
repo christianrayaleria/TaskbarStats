@@ -16,6 +16,7 @@
 <p align="center">
   <a href="#install">Install</a> ·
   <a href="#using-it">Using it</a> ·
+  <a href="#performance">Performance</a> ·
   <a href="#is-it-safe">Is it safe?</a> ·
   <a href="#which-device-batteries-can-it-show">Device batteries</a> ·
   <a href="#requirements">Requirements</a>
@@ -89,6 +90,36 @@ Other things worth knowing:
 - **Auto-hide:** if your taskbar auto-hides, the stats hide and appear with it.
 - **Fullscreen:** the stats hide while a fullscreen game or video covers their monitor.
 - **FPS:** turn it on under **Show → FPS**. It works for DirectX games (DX9 to DX12), only for the app in front, and uses nothing while it's off. Apps that draw from a helper process, such as browsers, aren't counted.
+
+---
+
+## Performance
+
+TaskbarStats is built to stay out of your way. **[Charles Colina](https://github.com/Charlise28)** measured each version on the same PC, under the same conditions, with a DirectX game running throughout:
+
+| | 1.3.1 | 1.5.2 | 2.0 and later |
+|---|---|---|---|
+| CPU use while idle | 8.8 – 19.4 ms/s | 5.8 – 8.5 ms/s | **1.6 – 2.0 ms/s** |
+| CPU wake-ups | 211 – 226 /s | 53 – 68 /s | **22 – 24 /s** |
+| Memory (private) | 57 MB | 30 MB | **4 MB** |
+| Handles | ~870 | ~540 | **~290** |
+| Memory over time | grows | flat | **flat** |
+| Start-up CPU | ~1.6 s | ~1.2 s | **~0.07 s** |
+| Download size | 77 MB | 191 MB | **3.9 MB** |
+
+1.6 ms of CPU per second is about 0.2% of a single core.
+
+<details>
+<summary><b>Test setup and full reports</b></summary>
+
+- **PC:** Ryzen 7 5700X3D, Radeon RX 7700 XT, 32 GB, Windows 11, two monitors.
+- **Method:** CPU cycles, context switches, memory and handles were sampled from outside the app, with runs alternated between versions.
+- **Readings match:** both versions showed the same temperatures, usage and power within normal variation.
+- **Full reports:**
+  - [PERFORMANCE.md](PERFORMANCE.md): 1.3.1 → 1.5.2, what was found and fixed.
+  - [COMPARISON.md](COMPARISON.md): 1.5.2 → 2.0.0.
+
+</details>
 
 ---
 
