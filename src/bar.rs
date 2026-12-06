@@ -1,0 +1,487 @@
+// The stats bar: a layered window that sits on a taskbar, between its last app button and its tray, plus the tray icon and menu.
+// Event-driven like 1.5.2: a 1 s tick for the values, WinEvent hooks for taskbar moves and focus changes, nothing faster.
+use crate::batteries::{self, Shared};
+use crate::fps::Fps;
+use crate::net::Net;
+use crate::render::{self, Fonts};
+use crate::sensors::{Readings, Sensors};
+use crate::{fmt, installer, layout, settings, win::*};
+use std::cell::{Cell, RefCell};
+use std::ptr::{null, null_mut};
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::Sender;
+use std::sync::Arc;
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
+use windows_sys::Win32::UI::Controls::*;
+use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+use windows_sys::Win32::UI::Shell::*;
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+const WM_TRAY: u32 = WM_APP + 1;
+const WM_SENSORS: u32 = WM_APP + 3;
+const ID_SHOW: usize = 100;
+const ID_DISPLAY: usize = 200;
+const ID_STARTUP: usize = 300;
+const ID_EXIT: usize = 400;
+
+const SECTIONS: [(&str, &str); 7] = [
+    ("Cpu", "CPU (temperature, usage)"), ("Gpu", "GPU (temperature, usage)"), ("Net", "Download / upload"), ("Ram", "RAM"),
+    ("Fps", "FPS (average, 1% low)"), ("Power", "Power (CPU / GPU watts)"), ("Batteries", "Device batteries (mouse, keyboard, ...)"),
+];
+
+// Segoe Fluent Icons code points: keyboard, mouse, headphones, battery
+fn glyph(kind: &str) -> String {
+    char::from_u32(match kind { "Keyboard" => 0xE765, "Mouse" => 0xE962, "Headset" => 0xE7F6, _ => 0xE83F }).unwrap().to_string()
+}
+
+// two = 2-row lines (+ widest placeholders that keep the bar from jittering), three = 3-row lines (None = same as two),
+// skip3 = hidden in 3-row mode, prio = lower is kept longer when space runs out
+struct Col { prio: i32, two: Vec<String>, three: Option<Vec<String>>, skip3: bool }
+
+struct Bar {
+    hwnd: HWND, tip: HWND, tip_text: Vec<u16>, icon: HICON,
+    sensors: Option<Sensors>, net: Net, fps: Fps, batteries: Arc<Shared>, scan: Sender<usize>,
+    fonts: Fonts, fg: (u8, u8, u8), dirty: bool, visible: bool, drawn: (i32, i32), placed_at: (i32, i32),
+    cols: Vec<Col>, shown: Vec<Vec<String>>, gap_used: i32, shown_rows: i32,
+    target_bar: HWND, target_bounds: RECT,
+    layout: Option<(i32, i32)>, layout_for: HWND, layout_stale: bool, scanning: bool, last_scan: u64,
+    loc_hook: HWINEVENTHOOK, fg_hook: HWINEVENTHOOK, hooked_tray: HWND,
+    ticks: u64, startup: bool, displays: Vec<String>,
+}
+
+thread_local! {
+    static BAR: RefCell<Option<Bar>> = const { RefCell::new(None) };
+    static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Runs `f` on the bar unless it is already in use further up the stack (a re-entrant Windows callback): then the event is dropped,
+/// which is safe because the 1 s tick re-does everything anyway.
+fn with<R>(f: impl FnOnce(&mut Bar) -> R) -> Option<R> {
+    BAR.with(|b| b.try_borrow_mut().ok().and_then(|mut g| g.as_mut().map(f)))
+}
+
+pub fn run() {
+    unsafe {
+        let hinst = GetModuleHandleW(null());
+        let icc = INITCOMMONCONTROLSEX { dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_WIN95_CLASSES };
+        InitCommonControlsEx(&icc);
+        let cls = w("TaskbarStatsBar");
+        let wc = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: hinst, lpszClassName: cls.as_ptr(), ..std::mem::zeroed() };
+        RegisterClassW(&wc);
+        let hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST, cls.as_ptr(), w("TaskbarStats").as_ptr(),
+                                   WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), hinst, null());
+        TASKBAR_CREATED.with(|t| t.set(RegisterWindowMessageW(w("TaskbarCreated").as_ptr())));
+
+        let mut icon: HICON = null_mut();
+        LoadIconMetric(hinst, 1 as _, LIM_SMALL, &mut icon);
+        let tip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, null(), WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX, CW_USEDEFAULT, CW_USEDEFAULT,
+                                  CW_USEDEFAULT, CW_USEDEFAULT, hwnd, null_mut(), hinst, null());
+        let mut bar = Bar {
+            hwnd, tip, tip_text: w("TaskbarStats"), icon,
+            sensors: None, net: Net::new(), fps: Fps::new(), batteries: batteries::start(settings::show("Batteries")), scan: layout::worker(hwnd),
+            fonts: Fonts::new(), fg: (255, 255, 255), dirty: true, visible: false, drawn: (0, 0), placed_at: (i32::MIN, i32::MIN),
+            cols: Vec::new(), shown: Vec::new(), gap_used: 18, shown_rows: 2,
+            target_bar: null_mut(), target_bounds: std::mem::zeroed(),
+            layout: None, layout_for: null_mut(), layout_stale: true, scanning: false, last_scan: 0,
+            loc_hook: null_mut(), fg_hook: null_mut(), hooked_tray: null_mut(),
+            ticks: 0, startup: installer::is_installed_copy() && installer::start_with_windows(), displays: Vec::new(),
+        };
+        bar.add_tool();
+        bar.tray(NIM_ADD);
+        bar.read_theme();
+        // no fast timer: the taskbar tells us when it moves (auto-hide slide, resize, new monitor) and when focus changes
+        bar.fg_hook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, null_mut(), Some(win_event), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+        SetTimer(hwnd, 1, 1000, None);
+
+        // driver and GPU-library start-up take a while: open the sensors off the UI thread so the bar appears immediately
+        let (c, g, m) = (settings::show("Cpu") || settings::show("Power"), settings::show("Gpu") || settings::show("Power"), settings::show("Ram"));
+        let h = hwnd as usize;
+        std::thread::spawn(move || {
+            let s = Box::new(Sensors::open(c, g, m));
+            PostMessageW(h as HWND, WM_SENSORS, 0, Box::into_raw(s) as isize);
+        });
+        BAR.with(|b| *b.borrow_mut() = Some(bar));
+        with(|b| b.tick());
+
+        let mut msg: MSG = std::mem::zeroed();
+        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 { TranslateMessage(&msg); DispatchMessageW(&msg); }
+    }
+}
+
+unsafe extern "system" fn win_event(_: HWINEVENTHOOK, ev: u32, hwnd: HWND, id_object: i32, _: i32, _: u32, _: u32) {
+    with(|b| {
+        if ev == EVENT_SYSTEM_FOREGROUND { b.fps.foreground(hwnd); }
+        if id_object == 0 { b.layout_stale = true; b.place(); }
+    });
+}
+
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_TIMER => { with(|b| b.tick()); 0 }
+        WM_TRAY => {
+            let m = (lp & 0xFFFF) as u32;
+            if m == WM_RBUTTONUP || m == WM_CONTEXTMENU { menu(hwnd); }
+            0
+        }
+        WM_SENSORS => {
+            let s = Box::from_raw(lp as *mut Sensors);
+            with(move |b| { b.sensors = Some(*s); b.tick(); });
+            0
+        }
+        layout::WM_LAYOUT => { with(|b| b.on_layout(wp as HWND, layout::unpack(lp))); 0 }
+        WM_DISPLAYCHANGE => { with(|b| { b.refresh_target(); b.layout_stale = true; b.place(); }); 0 }
+        WM_SETTINGCHANGE => {
+            if lp != 0 && from_wptr(lp as *const u16) == "ImmersiveColorSet" { with(|b| { b.read_theme(); b.dirty = true; b.place(); }); }
+            0
+        }
+        WM_DESTROY => {
+            with(|b| b.shutdown());
+            PostQuitMessage(0);
+            0
+        }
+        _ if msg == TASKBAR_CREATED.with(|t| t.get()) && msg != 0 => {
+            // explorer restarted: the tray icon is gone and the taskbar is a new window
+            with(|b| { b.tray(NIM_ADD); b.refresh_target(); b.layout_stale = true; b.place(); });
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, wp, lp),
+    }
+}
+
+fn menu(hwnd: HWND) {
+    // build with the bar borrowed, show it without (the menu runs its own message loop and the tick keeps running)
+    let Some((m, displays)) = with(|b| unsafe { b.build_menu() }) else { return };
+    let cmd = unsafe {
+        let mut pt = POINT { x: 0, y: 0 };
+        GetCursorPos(&mut pt);
+        SetForegroundWindow(hwnd);
+        let c = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, null());
+        PostMessageW(hwnd, WM_NULL, 0, 0);
+        DestroyMenu(m);
+        c as usize
+    };
+    if cmd == 0 { return; }
+    if (ID_SHOW..ID_SHOW + SECTIONS.len()).contains(&cmd) {
+        let key = SECTIONS[cmd - ID_SHOW].0;
+        settings::set_show(key, !settings::show(key));
+        with(|b| b.tick());
+    } else if (ID_DISPLAY..ID_DISPLAY + 1 + displays.len()).contains(&cmd) {
+        settings::set_monitor(if cmd == ID_DISPLAY { "" } else { &displays[cmd - ID_DISPLAY - 1] });
+        with(|b| { b.refresh_target(); b.layout_stale = true; b.last_scan = 0; b.tick(); });
+    } else if cmd == ID_STARTUP {
+        let on = with(|b| !b.startup).unwrap_or(false);
+        match installer::set_start_with_windows(on) {
+            Ok(()) => { with(|b| b.startup = on); }
+            Err(e) => { message_box(&e, MB_OK | MB_ICONERROR); }
+        }
+    } else if cmd == ID_EXIT {
+        unsafe { DestroyWindow(hwnd); }
+    }
+}
+
+impl Bar {
+    fn g(&self, v: i32) -> i32 { (v as f32 * self.fonts.dpi as f32 / 96.0).round() as i32 } // design px -> this monitor's DPI
+
+    unsafe fn build_menu(&mut self) -> (HMENU, Vec<String>) {
+        let flag = |on: bool| if on { MF_CHECKED } else { MF_UNCHECKED };
+        let show = CreatePopupMenu();
+        for (i, (key, label)) in SECTIONS.iter().enumerate() { AppendMenuW(show, MF_STRING | flag(settings::show(key)), ID_SHOW + i, w(label).as_ptr()); }
+        // one entry per connected display, built each time so it is always current
+        let display = CreatePopupMenu();
+        let cur = settings::monitor();
+        AppendMenuW(display, MF_STRING | flag(cur.is_empty()), ID_DISPLAY, w("Main display").as_ptr());
+        self.displays.clear();
+        for (i, (dev, r, primary)) in monitors().into_iter().enumerate() {
+            let n = dev.trim_start_matches(r"\\.\DISPLAY");
+            let label = format!("Display {n}: {}×{}{}", r.right - r.left, r.bottom - r.top, if primary { " (main)" } else { "" });
+            AppendMenuW(display, MF_STRING | flag(cur == dev), ID_DISPLAY + 1 + i, w(&label).as_ptr());
+            self.displays.push(dev);
+        }
+        let m = CreatePopupMenu();
+        AppendMenuW(m, MF_POPUP, show as usize, w("Show").as_ptr());
+        AppendMenuW(m, MF_POPUP, display as usize, w("Display").as_ptr());
+        let installed = installer::is_installed_copy();
+        AppendMenuW(m, MF_STRING | flag(installed && self.startup) | if installed { 0 } else { MF_GRAYED }, ID_STARTUP, w("Start with Windows").as_ptr());
+        AppendMenuW(m, MF_SEPARATOR, 0, null());
+        AppendMenuW(m, MF_STRING, ID_EXIT, w("Exit").as_ptr());
+        (m, self.displays.clone())
+    }
+
+    fn tray(&self, op: u32) {
+        unsafe {
+            let mut d: NOTIFYICONDATAW = std::mem::zeroed();
+            d.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+            d.hWnd = self.hwnd;
+            d.uID = 1;
+            d.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+            d.uCallbackMessage = WM_TRAY;
+            d.hIcon = self.icon;
+            let t = w("TaskbarStats");
+            d.szTip[..t.len()].copy_from_slice(&t);
+            Shell_NotifyIconW(op, &d);
+        }
+    }
+
+    fn tool(&mut self) -> TTTOOLINFOW {
+        let mut ti: TTTOOLINFOW = unsafe { std::mem::zeroed() };
+        ti.cbSize = std::mem::size_of::<TTTOOLINFOW>() as u32;
+        ti.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+        ti.hwnd = self.hwnd;
+        ti.uId = self.hwnd as usize;
+        ti.lpszText = self.tip_text.as_mut_ptr();
+        ti
+    }
+
+    fn add_tool(&mut self) {
+        let ti = self.tool();
+        unsafe {
+            SendMessageW(self.tip, TTM_ADDTOOLW, 0, &ti as *const _ as LPARAM);
+            SendMessageW(self.tip, TTM_SETMAXTIPWIDTH, 0, 600);
+        }
+    }
+
+    fn set_tip(&mut self, text: &str) {
+        let t = w(text);
+        if t == self.tip_text { return; }
+        self.tip_text = t;
+        let ti = self.tool();
+        unsafe { SendMessageW(self.tip, TTM_UPDATETIPTEXTW, 0, &ti as *const _ as LPARAM); }
+    }
+
+    fn read_theme(&mut self) {
+        let light = reg_dword(HKCU, r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "SystemUsesLightTheme") == Some(1);
+        self.fg = if light { (0, 0, 0) } else { (255, 255, 255) };
+    }
+
+    fn add(&mut self, prio: i32, two: Vec<String>, three: Option<Vec<String>>, skip3: bool) { self.cols.push(Col { prio, two, three, skip3 }); }
+
+    fn tick(&mut self) {
+        let show = settings::show;
+        self.refresh_target();
+        if let Some(s) = &mut self.sensors {
+            s.configure(show("Cpu") || show("Power"), show("Gpu") || show("Power"), show("Ram"));
+            s.update();
+        }
+        let r = self.sensors.as_ref().map(|s| s.readings).unwrap_or_default();
+        if show("Net") { self.net.update(); }
+        if show("Fps") { self.fps.start(); } else if self.fps.running() { self.fps.stop(); }
+        self.batteries.wanted.store(show("Batteries"), Ordering::Relaxed);
+        self.build_columns(&r);
+
+        let bats = self.batteries.current.lock().map(|b| b.clone()).unwrap_or_default();
+        let mut tip = if bats.is_empty() { "TaskbarStats".to_string() } else { bats.iter().map(|b| format!("{} ({})   {}%", b.name, b.link, b.percent)).collect::<Vec<_>>().join("\n") };
+        if r.cpu_temp.is_none() && show("Cpu") { tip += "\nCPU temp / watts unavailable (PawnIO driver not loaded)"; }
+        if show("Fps") && self.fps.failed { tip += "\nFPS unavailable (could not start the Windows event trace)"; }
+        self.set_tip(&tip);
+
+        self.ticks += 1;
+        if self.ticks % 10 == 0 { self.read_theme(); } // backstop for the theme-change message
+        if self.ticks % 30 == 0 { self.layout_stale = true; } // backstop: the event hooks catch nearly every taskbar change
+        self.dirty = true;
+        self.place();
+    }
+
+    fn build_columns(&mut self, r: &Readings) {
+        let show = settings::show;
+        self.cols.clear();
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<String>>();
+        // with 3 rows the watts go under temperature and usage, and RAM % under the network speeds
+        let fold = show("Cpu") && show("Gpu") && show("Power");
+        let fold_ram = show("Net") && show("Ram");
+        if show("Cpu") {
+            let (t, l, p) = (format!("CPU {}", fmt::temp(r.cpu_temp)), format!("CPU {}", fmt::pct(r.cpu_load)), format!("CPU {}", fmt::watt(r.cpu_power)));
+            self.add(1, s(&[&t, &l, "CPU 100°C", "CPU 100%"]), fold.then(|| s(&[&t, &l, &p, "CPU 100°C", "CPU 100%", "CPU 999 W"])), false);
+        }
+        if show("Gpu") {
+            let (t, l, p) = (format!("GPU {}", fmt::temp(r.gpu_temp)), format!("GPU {}", fmt::pct(r.gpu_load)), format!("GPU {}", fmt::watt(r.gpu_power)));
+            self.add(2, s(&[&t, &l, "GPU 100°C", "GPU 100%"]), fold.then(|| s(&[&t, &l, &p, "GPU 100°C", "GPU 100%", "GPU 999 W"])), false);
+        }
+        if show("Net") {
+            let (d, u, m) = (format!("↓ {}", fmt::speed(self.net.down)), format!("↑ {}", fmt::speed(self.net.up)), format!("RAM {}", fmt::pct(r.ram_load)));
+            self.add(3, s(&[&d, &u, "↓ 999.9 KB/s", "↑ 999.9 KB/s"]), fold_ram.then(|| s(&[&d, &u, &m, "↓ 999.9 KB/s", "↑ 999.9 KB/s", "RAM 100%"])), false);
+        }
+        if show("Fps") {
+            let (a, l) = match self.fps.read() { Some((a, l)) => (format!("FPS {a}"), format!("1% {l}")), None => ("FPS —".into(), "1% —".into()) };
+            self.add(1, s(&[&a, &l, "FPS 999", "1% 999"]), None, false);
+        }
+        if show("Ram") {
+            let ram = match (r.ram_used, r.ram_avail) { (Some(u), Some(a)) => format!("{:.1} / {:.1} GB", u, u + a), _ => "—".into() };
+            self.add(4, s(&[&format!("RAM {}", fmt::pct(r.ram_load)), &ram, "RAM 100%", "99.9 / 99.9 GB"]), None, fold_ram);
+        }
+        if show("Power") {
+            self.add(5, s(&[&format!("CPU {}", fmt::watt(r.cpu_power)), &format!("GPU {}", fmt::watt(r.gpu_power)), "CPU 999 W", "GPU 999 W"]), None, fold);
+        }
+        // one icon + % per device that reported a battery; devices that can't report never appear
+        if show("Batteries") {
+            let bats = self.batteries.current.lock().map(|b| b.clone()).unwrap_or_default();
+            for b in bats { self.add(6, vec![glyph(b.kind), format!("{}%", b.percent)], None, false); }
+        }
+    }
+
+    // Which taskbar the bar lives on: the main one, or the one on the display chosen in the menu (main if that one is gone).
+    fn refresh_target(&mut self) {
+        unsafe {
+            let main = FindWindowW(w("Shell_TrayWnd").as_ptr(), null());
+            let want = settings::monitor();
+            let mut pick = main;
+            if !want.is_empty() && (main.is_null() || monitor_of(main).0 != want) {
+                let mut s: HWND = null_mut();
+                loop {
+                    s = FindWindowExW(null_mut(), s, w("Shell_SecondaryTrayWnd").as_ptr(), null());
+                    if s.is_null() { break; }
+                    if monitor_of(s).0 == want { pick = s; break; }
+                }
+            }
+            self.target_bar = pick;
+            self.target_bounds = if pick.is_null() { std::mem::zeroed() } else { monitor_of(pick).1 };
+        }
+    }
+
+    // (re)hook the taskbar's own thread; explorer restarting gives it a new window
+    fn watch_taskbar(&mut self, tray: HWND) {
+        if tray == self.hooked_tray { return; }
+        unsafe {
+            if !self.loc_hook.is_null() { UnhookWinEvent(self.loc_hook); }
+            self.hooked_tray = tray;
+            self.loc_hook = null_mut();
+            if tray.is_null() { return; }
+            let mut pid = 0;
+            let tid = GetWindowThreadProcessId(tray, &mut pid);
+            self.loc_hook = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, null_mut(), Some(win_event), pid, tid, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+        }
+    }
+
+    fn request_scan(&mut self, bar: HWND) {
+        if self.scanning || now_ms().saturating_sub(self.last_scan) < 1500 { return; }
+        self.scanning = true;
+        self.layout_stale = false;
+        self.last_scan = now_ms();
+        if self.scan.send(bar as usize).is_err() { self.scanning = false; }
+    }
+
+    fn on_layout(&mut self, bar: HWND, m: Option<(i32, i32)>) {
+        self.scanning = false;
+        let same = self.layout_for == bar && self.layout == m;
+        self.layout_for = bar;
+        self.layout = m;
+        if !same { self.dirty = true; self.place(); }
+    }
+
+    fn items(&self, rows: i32, which: &[usize]) -> Vec<Vec<String>> {
+        which.iter().filter(|&&i| rows == 2 || !self.cols[i].skip3)
+            .map(|&i| if rows == 3 { self.cols[i].three.clone().unwrap_or_else(|| self.cols[i].two.clone()) } else { self.cols[i].two.clone() })
+            .collect()
+    }
+
+    // The roomiest layout that still shows everything: 2 rows at full size, then 3 compact rows, each with the gaps tightened as far
+    // as needed. Only when even that doesn't fit are the least important columns dropped (from the denser layout).
+    fn fit(&mut self, avail: i32) -> (Vec<Vec<String>>, i32, i32, i32) {
+        let all: Vec<usize> = (0..self.cols.len()).collect();
+        let modes: &[i32] = if self.fonts.can3 { &[2, 3] } else { &[2] };
+        for &rows in modes {
+            let list = self.items(rows, &all);
+            for g in [18, 12, 8] {
+                let gap = self.g(g);
+                let w = render::width(&mut self.fonts, &list, gap, rows);
+                if w <= avail { return (list, gap, rows, w); }
+            }
+        }
+        let dense = if self.fonts.can3 { 3 } else { 2 };
+        let mut order = all.clone();
+        order.sort_by(|&a, &b| self.cols[b].prio.cmp(&self.cols[a].prio).then(b.cmp(&a)));
+        let mut keep = all.clone();
+        for d in order {
+            keep.retain(|&k| k != d);
+            if keep.is_empty() { break; }
+            let list = self.items(dense, &keep);
+            let gap = self.g(8);
+            let w = render::width(&mut self.fonts, &list, gap, dense);
+            if w <= avail { return (list, gap, dense, w); }
+        }
+        (Vec::new(), self.g(8), 2, 0)
+    }
+
+    fn hide(&mut self) {
+        if self.visible { unsafe { ShowWindow(self.hwnd, SW_HIDE); } self.visible = false; }
+    }
+
+    fn place(&mut self) {
+        unsafe {
+            let mut bar = self.target_bar;
+            if bar.is_null() || IsWindow(bar) == 0 { self.refresh_target(); bar = self.target_bar; }
+            if bar.is_null() { return; }
+            let mut tb: RECT = std::mem::zeroed();
+            if GetWindowRect(bar, &mut tb) == 0 { return; }
+            self.watch_taskbar(bar);
+            let h = tb.bottom - tb.top;
+            if self.fonts.ensure(GetDpiForWindow(bar), h) { self.dirty = true; }
+            // an auto-hide taskbar parks itself almost fully below its screen
+            let taskbar_hidden = tb.top >= self.target_bounds.bottom - 4;
+            let fullscreen = foreground_fullscreen_on(&self.target_bounds);
+            self.fps.set_paused(taskbar_hidden || fullscreen); // nobody can see the numbers then, so the trace stops delivering events
+            if taskbar_hidden || fullscreen || self.cols.is_empty() { self.hide(); return; }
+            if self.layout_stale || self.layout_for != bar { self.request_scan(bar); }
+
+            // free space = between the taskbar's last button and its tray (read via UI Automation); otherwise just left of the tray
+            let (tray_left, apps_right) = match (self.layout_for == bar, self.layout) {
+                (true, Some((apps, tray))) => (tray, apps),
+                _ => {
+                    let notify = FindWindowExW(bar, null_mut(), w("TrayNotifyWnd").as_ptr(), null());
+                    let mut nr: RECT = std::mem::zeroed();
+                    let left = if !notify.is_null() && GetWindowRect(notify, &mut nr) != 0 && nr.right > nr.left { nr.left } else { tb.right - self.g(300) };
+                    (left, tb.left)
+                }
+            };
+            let margin = self.g(8);
+            let (list, gap, rows, w) = self.fit(tray_left - apps_right - 2 * margin);
+            if list.is_empty() { self.hide(); return; }
+            if !self.visible { ShowWindow(self.hwnd, SW_SHOWNOACTIVATE); self.visible = true; }
+            if rows != self.shown_rows || gap != self.gap_used || list != self.shown { self.dirty = true; }
+            self.shown = list; self.gap_used = gap; self.shown_rows = rows;
+            let (x, y) = (tray_left - w - margin, tb.top);
+            if self.dirty || (w, h) != self.drawn {
+                render::paint(self.hwnd, x, y, w, h, &mut self.fonts, &self.shown, gap, rows, self.fg);
+                self.drawn = (w, h);
+                self.placed_at = (x, y);
+                self.dirty = false;
+            }
+            if (x, y) != self.placed_at {
+                SetWindowPos(self.hwnd, null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER);
+                self.placed_at = (x, y);
+            }
+            // Sit directly above the taskbar rather than at the very top: pinning to the top fights every other topmost window (a dimming
+            // overlay, say) and both flicker. Only touch the z-order when something has come between us and the taskbar.
+            let above = GetWindow(bar, GW_HWNDPREV);
+            if above != self.hwnd {
+                SetWindowPos(self.hwnd, if above.is_null() { HWND_TOPMOST } else { above }, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+        }
+    }
+
+    fn shutdown(&mut self) {
+        unsafe {
+            if !self.loc_hook.is_null() { UnhookWinEvent(self.loc_hook); }
+            if !self.fg_hook.is_null() { UnhookWinEvent(self.fg_hook); }
+        }
+        self.tray(NIM_DELETE); // otherwise a dead icon lingers in the tray until hovered
+        self.fps.stop();
+    }
+}
+
+// Fullscreen = the window in front covers the whole monitor the bar is on. (QUNS_BUSY is also reported while a fullscreen app merely
+// exists in the background, so exclusive fullscreen / presentation mode only count when that window is on this monitor.)
+fn foreground_fullscreen_on(b: &RECT) -> bool {
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.is_null() { return false; }
+        if matches!(window_class(fg).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") { return false; }
+        let mut r: RECT = std::mem::zeroed();
+        if GetWindowRect(fg, &mut r) == 0 { return false; }
+        if r.left <= b.left && r.top <= b.top && r.right >= b.right && r.bottom >= b.bottom { return true; }
+        let mut q = 0;
+        let (cx, cy) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+        SHQueryUserNotificationState(&mut q) == 0 && (q == 3 || q == 4) && cx >= b.left && cx < b.right && cy >= b.top && cy < b.bottom
+    }
+}
