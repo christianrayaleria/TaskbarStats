@@ -30,13 +30,15 @@ fn dir() -> String { format!(r"{}\{NAME}", known_folder(&FOLDERID_ProgramFiles))
 fn exe() -> String { format!(r"{}\{NAME}.exe", dir()) }
 fn shortcut() -> String { format!(r"{}\{NAME}.lnk", known_folder(&FOLDERID_CommonPrograms)) }
 
+/// Where an update's setup is saved before it runs: inside the admin-only install folder.
+pub fn update_file() -> String { format!(r"{}\{NAME}-Setup.exe", dir()) }
 pub fn is_installed_copy() -> bool { exe_path().eq_ignore_ascii_case(&exe()) }
 pub fn start_with_windows() -> bool { run_hidden("schtasks.exe", &format!("/Query /TN {NAME}")) == 0 }
 pub fn set_start_with_windows(on: bool) -> Result<(), String> {
     if on { register_task() } else { run_hidden("schtasks.exe", &format!("/Delete /TN {NAME} /F")); Ok(()) }
 }
 
-fn version(s: &str) -> (u32, u32, u32) {
+pub fn version(s: &str) -> (u32, u32, u32) {
     let mut p = s.split('.').map(|x| x.trim().parse::<u32>().unwrap_or(0));
     (p.next().unwrap_or(0), p.next().unwrap_or(0), p.next().unwrap_or(0))
 }

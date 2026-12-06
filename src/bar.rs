@@ -5,7 +5,7 @@ use crate::fps::Fps;
 use crate::net::Net;
 use crate::render::{self, Fonts};
 use crate::sensors::{Readings, Sensors};
-use crate::{fmt, installer, layout, settings, win::*};
+use crate::{fmt, installer, layout, settings, update, win::*};
 use std::cell::{Cell, RefCell};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::Ordering;
@@ -21,10 +21,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_SENSORS: u32 = WM_APP + 3;
+const WM_UPDATE: u32 = WM_APP + 4;
 const ID_SHOW: usize = 100;
 const ID_DISPLAY: usize = 200;
 const ID_STARTUP: usize = 300;
 const ID_EXIT: usize = 400;
+const ID_UPDATE: usize = 500;
 
 const SECTIONS: [(&str, &str); 7] = [
     ("Cpu", "CPU (temperature, usage)"), ("Gpu", "GPU (temperature, usage)"), ("Net", "Download / upload"), ("Ram", "RAM"),
@@ -102,6 +104,14 @@ pub fn run() {
             let s = Box::new(Sensors::open(c, g, m));
             PostMessageW(h as HWND, WM_SENSORS, 0, Box::into_raw(s) as isize);
         });
+        // one update check per start; a newer release installs itself (the setup closes this app and starts the new one)
+        std::thread::spawn(move || {
+            let Some(r) = update::check_at_startup() else { return };
+            if let Err(e) = update::install(&r) {
+                let text = Box::new(format!("Couldn't update to {}: {e}", r.version));
+                PostMessageW(h as HWND, WM_UPDATE, 0, Box::into_raw(text) as isize);
+            }
+        });
         BAR.with(|b| *b.borrow_mut() = Some(bar));
         with(|b| b.tick());
 
@@ -123,6 +133,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_TRAY => {
             let m = (lp & 0xFFFF) as u32;
             if m == WM_RBUTTONUP || m == WM_CONTEXTMENU { menu(hwnd); }
+            0
+        }
+        WM_UPDATE => {
+            // a failed automatic update: say so quietly; "Check for updates" in the menu can retry
+            let text = Box::from_raw(lp as *mut String);
+            with(move |b| b.notify("TaskbarStats update failed", &text));
             0
         }
         WM_SENSORS => {
@@ -176,6 +192,8 @@ fn menu(hwnd: HWND) {
             Ok(()) => { with(|b| b.startup = on); }
             Err(e) => { message_box(&e, MB_OK | MB_ICONERROR); }
         }
+    } else if cmd == ID_UPDATE {
+        std::thread::spawn(update::check_by_hand);
     } else if cmd == ID_EXIT {
         unsafe { DestroyWindow(hwnd); }
     }
@@ -205,8 +223,26 @@ impl Bar {
         let installed = installer::is_installed_copy();
         AppendMenuW(m, MF_STRING | flag(installed && self.startup) | if installed { 0 } else { MF_GRAYED }, ID_STARTUP, w("Start with Windows").as_ptr());
         AppendMenuW(m, MF_SEPARATOR, 0, null());
+        AppendMenuW(m, MF_STRING, ID_UPDATE, w("Check for updates").as_ptr());
+        AppendMenuW(m, MF_SEPARATOR, 0, null());
         AppendMenuW(m, MF_STRING, ID_EXIT, w("Exit").as_ptr());
         (m, self.displays.clone())
+    }
+
+    /// A tray notification (a toast on Windows 11).
+    fn notify(&self, title: &str, text: &str) {
+        unsafe {
+            let mut d: NOTIFYICONDATAW = std::mem::zeroed();
+            d.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+            d.hWnd = self.hwnd;
+            d.uID = 1;
+            d.uFlags = NIF_INFO;
+            d.dwInfoFlags = NIIF_INFO;
+            let (t, x) = (w(title), w(text));
+            d.szInfoTitle[..t.len().min(64)].copy_from_slice(&t[..t.len().min(64)]);
+            d.szInfo[..x.len().min(256)].copy_from_slice(&x[..x.len().min(256)]);
+            Shell_NotifyIconW(NIM_MODIFY, &d);
+        }
     }
 
     fn tray(&self, op: u32) {

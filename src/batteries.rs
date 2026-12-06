@@ -2,9 +2,8 @@
 //  - Logitech LIGHTSPEED / Unifying / Bolt receivers over HID++ 2.0 (every paired mouse, keyboard, headset)
 //  - Bluetooth devices: the % Windows already shows in Settings > Bluetooth & devices
 //  - USB / 2.4 GHz devices that use the standard HID "Battery Strength" usage
-// Polled on a background thread every 60 s, and skipped entirely while the batteries section is switched off.
+// Polled on a background thread every 60 s (new or woken Logitech devices are picked up on the same 60 s pass), and skipped entirely while the batteries section is switched off.
 use crate::win::{from_w, from_wptr, w};
-use std::collections::HashMap;
 use std::ptr::{null, null_mut};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,7 +26,7 @@ pub fn start(wanted: bool) -> Arc<Shared> {
     let shared = Arc::new(Shared { current: Mutex::new(Vec::new()), wanted: AtomicBool::new(wanted) });
     let s = shared.clone();
     std::thread::Builder::new().name("Batteries".into()).spawn(move || {
-        let mut logitech = Logitech { devs: Vec::new(), polls: 0 };
+        let mut logitech = Logitech { devs: Vec::new() };
         loop {
             if s.wanted.load(Ordering::Relaxed) {
                 let mut all = logitech.poll();
@@ -134,25 +133,28 @@ fn read(f: &File, buf: &mut [u8], timeout: u32) -> Option<usize> {
 // ---------------------------------------------------------------- Logitech HID++ 2.0
 const SW_ID: u8 = 0x0A;
 
-struct Dev { file: Rc<File>, input_len: usize, path: String, index: u8, feat: u8, feat_id: u16, name: String, kind: &'static str, last: Option<i32> }
-struct Logitech { devs: Vec<Dev>, polls: u32 }
+struct Dev { file: Rc<File>, input_len: usize, path: String, index: u8, feat: u8, feat_id: u16, name: String, kind: &'static str, last: Option<i32>, misses: u32 }
+struct Logitech { devs: Vec<Dev> }
 
 impl Logitech {
     fn poll(&mut self) -> Vec<Battery> {
-        if self.polls % 10 == 0 { self.rescan(); } // pick up newly paired / switched-on devices every ~10 min
-        self.polls += 1;
+        self.rescan(); // pick up newly paired / switched-on / woken devices every minute
         let mut out = Vec::new();
         for d in &mut self.devs {
             // UnifiedBattery.get_status / BatteryStatus.get_level
-            if let Some(r) = call(&d.file, d.input_len, d.index, d.feat, if d.feat_id == 0x1004 { 1 } else { 0 }, &[]) { d.last = r.first().map(|v| *v as i32); }
-            // a sleeping device keeps its last reading; a switched-off one drops out at the next rescan
+            match call(&d.file, d.input_len, d.index, d.feat, if d.feat_id == 0x1004 { 1 } else { 0 }, &[]) {
+                Some(r) => { d.last = r.first().map(|v| *v as i32); d.misses = 0; }
+                None => d.misses += 1,
+            }
             if let Some(p) = d.last { out.push(Battery { name: d.name.clone(), kind: d.kind, link: "2.4 GHz", percent: p }); }
         }
+        // a sleeping device keeps its last reading; one that stays silent for 10 minutes (switched off, unpaired) drops out
+        self.devs.retain(|d| d.misses < 10);
         out
     }
 
     fn rescan(&mut self) {
-        let old: HashMap<(String, u8), Option<i32>> = self.devs.drain(..).map(|d| ((d.path.clone(), d.index), d.last)).collect();
+        // known devices stay as they are (poll() drops silent ones); only the free slots are asked
         for path in hid_paths() {
             if !path.to_lowercase().contains("vid_046d") { continue; }
             let Some(f) = open(&path) else { continue };
@@ -160,14 +162,14 @@ impl Logitech {
             if hi.vendor != 0x046D || hi.output_len != 20 { continue; }
             let file = Rc::new(f);
             for i in 1..=6u8 {
+                if self.devs.iter().any(|d| d.path == path && d.index == i) { continue; }
                 let Some(mut r) = call(&file, hi.input_len, i, 0, 0, &[0x10, 0x04]) else { continue }; // IRoot.getFeature(UNIFIED_BATTERY)
                 let mut id = 0x1004;
                 if r.first() == Some(&0) { match call(&file, hi.input_len, i, 0, 0, &[0x10, 0x00]) { Some(x) => { r = x; id = 0x1000; } None => continue } } // older BATTERY_STATUS
                 let Some(&feat) = r.first() else { continue };
                 if feat == 0 { continue; }
                 let (name, kind) = describe(&file, hi.input_len, i);
-                let last = old.get(&(path.clone(), i)).copied().flatten();
-                self.devs.push(Dev { file: file.clone(), input_len: hi.input_len, path: path.clone(), index: i, feat, feat_id: id, name, kind, last });
+                self.devs.push(Dev { file: file.clone(), input_len: hi.input_len, path: path.clone(), index: i, feat, feat_id: id, name, kind, last: None, misses: 0 });
             }
         }
     }

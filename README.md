@@ -12,7 +12,7 @@ It's one ~4 MB exe with no dependencies. 3.4 MB of that is the embedded PawnIO d
   - Download / upload speed.
   - RAM.
   - FPS: average and 1% low.
-  - Device batteries: Logitech HID++ receivers, Bluetooth, and standard HID battery reporting.
+  - Device batteries: Logitech HID++ receivers, Bluetooth, and standard HID battery reporting. Checked every minute, so a device that is switched on or wakes up appears within a minute.
 - **Fits the free space** between the taskbar's app buttons and its tray. It finds them through UI Automation.
 - **Adaptive layout:**
   1. Two rows.
@@ -31,6 +31,12 @@ It's one ~4 MB exe with no dependencies. 3.4 MB of that is the embedded PawnIO d
   - Installs the PawnIO driver if it's missing.
   - Can add a "Start with Windows" task.
   - Updating over an older version, C# or Rust, keeps the startup choice.
+- **Updates:** when the app starts, it asks GitHub once whether a newer release exists. It doesn't check again while it runs.
+  - If there is one, it installs it automatically and restarts. Windows then shows a short "updated from X to Y" message.
+  - If the automatic update fails, a notification says why. Nothing changes.
+  - **Check for updates** in the tray menu checks any time, and asks before installing.
+  - The update downloads `TaskbarStats-Setup.exe` from the latest release, checks it against the SHA-256 GitHub lists for it, and runs it.
+  - This is the only time the app goes online.
 - **Shares settings** (`HKCU\Software\TaskbarStats`) and the single-instance lock with the C# version.
 
 ## Sensor sources
@@ -60,7 +66,7 @@ The build downloads the official `PawnIO_setup.exe` (2.2.0) once and checks its 
 
 | Command | What it does |
 |---|---|
-| `--selftest` | Runs the formatting, HID++ and FPS maths checks, and writes `selftest.txt` |
+| `--selftest` | Runs the formatting, HID++, FPS maths and update-check parsing checks, and writes `selftest.txt` |
 | `--layouttest` | Writes what the taskbar scan sees on every monitor to `layouttest.txt` |
 | `--fpstest <pid> <seconds>` | Logs average and 1% low FPS for that process to `fpstest.txt` |
 | `--run` | Runs from any folder, instead of acting as the setup program |

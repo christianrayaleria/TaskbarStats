@@ -1,5 +1,5 @@
 // Development checks without a UI: --selftest, --layouttest, --fpstest <pid> <seconds> (same as 1.5.2).
-use crate::{batteries, fmt, fps, layout, win::*};
+use crate::{batteries, fmt, fps, installer, layout, update, win::*};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowExW, FindWindowW};
@@ -24,6 +24,14 @@ pub fn run() {
     let l = *hitch.last().unwrap(); hitch.push(l + 0.1);
     check(fps::compute(&hitch) == Some((92, 10)), "fps hitch");
     check(fps::compute(&[0.0; 5]) == None, "fps too few frames");
+    // update check: the setup asset is found past the release's own "name", other assets are skipped
+    let json = r#"{"tag_name": "v2.1.0","name":"TaskbarStats 2.1.0","assets":[{"name":"notes.txt","digest":"sha256:00","browser_download_url":"https://x/notes.txt"},
+        {"name":"TaskbarStats-Setup.exe","uploader":{"login":"a"},"digest":"sha256:8D314D386EAEC2A7618667DAC4336DD925FFDAC6DCF1F01DD2B23554CB8E3DA7","browser_download_url":"https://github.com/x/TaskbarStats-Setup.exe"}]}"#;
+    check(update::parse(json) == Some(("v2.1.0".into(), "https://github.com/x/TaskbarStats-Setup.exe".into(),
+        "8d314d386eaec2a7618667dac4336dd925ffdac6dcf1f01dd2b23554cb8e3da7".into())), "update parse");
+    check(update::parse(&json.replace("\"digest\":\"sha256:8D", "\"x\":\"")).is_none(), "update without checksum");
+    check(installer::version("2.10.0") > installer::version("2.9.9") && installer::version("2.1.0") > installer::version("2.0.0"), "version compare");
+    check(update::sha256_hex(b"abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "sha256");
     out("selftest.txt", &if fails.is_empty() { vec!["ok".to_string()] } else { fails });
 }
 

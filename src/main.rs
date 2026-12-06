@@ -13,6 +13,7 @@ mod render;
 mod selftest;
 mod sensors;
 mod settings;
+mod update;
 mod win;
 
 fn main() {
