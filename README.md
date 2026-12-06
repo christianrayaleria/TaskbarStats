@@ -1,79 +1,160 @@
-# TaskbarStats (Rust)
+<p align="center"><img src="res/app.ico" width="72" alt="TaskbarStats icon"></p>
 
-A Rust rewrite of [TaskbarStats](https://github.com/christianrayaleria/TaskbarStats) 1.5.2. It shows CPU, GPU, network, RAM, FPS and device batteries on the Windows taskbar, with the same features, without the .NET runtime.
+<h1 align="center">TaskbarStats</h1>
 
-It's one ~4 MB exe with no dependencies. 3.4 MB of that is the embedded PawnIO driver installer.
+<p align="center">
+  See your PC's temperatures, usage and battery levels <b>right on the Windows taskbar</b>, without opening any app.
+</p>
 
-## Features (same as 1.5.2)
+<p align="center">
+  <a href="../../releases/latest"><img src="https://img.shields.io/github/v/release/christianrayaleria/TaskbarStats?label=download&color=2ea44f" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?logo=windows" alt="Windows 10 and 11">
+  <img src="https://img.shields.io/badge/built%20with-Rust-B7410E?logo=rust" alt="Built with Rust">
+  <img src="https://img.shields.io/badge/size-4%20MB-informational" alt="4 MB">
+</p>
 
-- **Stats:**
-  - CPU temperature, usage and package power.
-  - GPU temperature, usage and power.
-  - Download / upload speed.
-  - RAM.
-  - FPS: average and 1% low.
-  - Device batteries: Logitech HID++ receivers, Bluetooth, and standard HID battery reporting. Checked every minute, so a device that is switched on or wakes up appears within a minute.
-- **Fits the free space** between the taskbar's app buttons and its tray. It finds them through UI Automation.
-- **Adaptive layout:**
-  1. Two rows.
-  2. Three compact rows: watts under CPU / GPU, RAM % under the network speeds.
-  3. Tighter gaps.
-  4. Only then, dropping the least important columns.
-- **Display menu:** show the stats on any monitor, each with its own taskbar and DPI.
-- **Event-driven:** a 1 s value tick, WinEvent hooks for taskbar and focus changes, and nothing faster.
-- **Hides automatically** only when the window in front covers the bar's monitor, or the taskbar auto-hides.
-- **Z-order:** sits just above the taskbar, so it doesn't fight other topmost windows such as dimming overlays.
-- **Theme:** follows the taskbar theme, white or black text.
-- **Tooltip:** hover the stats for the battery devices list.
-- **Self-installer:** run the exe and it copies itself to Program Files.
-  - Registers in Settings > Apps, with uninstall.
-  - Adds a Start menu shortcut.
-  - Installs the PawnIO driver if it's missing.
-  - Can add a "Start with Windows" task.
-  - Updating over an older version, C# or Rust, keeps the startup choice.
-- **Updates:** when the app starts, it asks GitHub once whether a newer release exists. It doesn't check again while it runs.
-  - If there is one, it installs it automatically and restarts. Windows then shows a short "updated from X to Y" message.
-  - If the automatic update fails, a notification says why. Nothing changes.
-  - **Check for updates** in the tray menu checks any time, and asks before installing.
-  - The update downloads `TaskbarStats-Setup.exe` from the latest release, checks it against the SHA-256 GitHub lists for it, and runs it.
-  - This is the only time the app goes online.
-- **Shares settings** (`HKCU\Software\TaskbarStats`) and the single-instance lock with the C# version.
-
-## Sensor sources
-
-| | Source |
-|---|---|
-| CPU temperature and power | PawnIO driver, with the official signed modules from PawnIO.Modules 0.1.6 (`AMDFamily17.bin`, `IntelMSR.bin`, LGPL-2.1, see `assets/pawnio`). These are the same registers and formulas LibreHardwareMonitor uses. Needs admin rights |
-| CPU usage | `GetSystemTimes` |
-| AMD GPU | ADL `ADL2_New_QueryPMLogData_Get`: edge temperature, GFX activity, and ASIC power (board power on RDNA 3) |
-| NVIDIA GPU | NVML: temperature, utilization, power |
-| Other GPUs | Windows "GPU Engine" performance counters: load only |
-| Network | `GetIfEntry2` over the adapters that have a gateway. The adapter list refreshes on `NotifyIpInterfaceChange` |
-| RAM | `GlobalMemoryStatusEx` |
-| FPS | DXGI `Present` events from a real-time ETW session. The session only exists while FPS is switched on, and is filtered to the foreground process |
-
-## Building
-
-You need Rust and a MinGW-LLVM toolchain. This project was built with `stable-x86_64-pc-windows-gnullvm` and [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) on `PATH`.
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#using-it">Using it</a> ·
+  <a href="#is-it-safe">Is it safe?</a> ·
+  <a href="#which-device-batteries-can-it-show">Device batteries</a> ·
+  <a href="#requirements">Requirements</a>
+</p>
 
 ```
-cargo build --release
+CPU 64°C   GPU 44°C   ↓ 14.6 KB/s    RAM 69%          CPU 53 W   🖱 69%
+CPU 9%     GPU 19%    ↑ 15.8 KB/s    21.5 / 31.1 GB   GPU 80 W
 ```
 
-The build downloads the official `PawnIO_setup.exe` (2.2.0) once and checks its SHA-256, as the C# project does. The result is `target\release\TaskbarStats.exe`.
-
-## Development checks
-
-| Command | What it does |
+| It shows | Meaning |
 |---|---|
-| `--selftest` | Runs the formatting, HID++, FPS maths and update-check parsing checks, and writes `selftest.txt` |
-| `--layouttest` | Writes what the taskbar scan sees on every monitor to `layouttest.txt` |
-| `--fpstest <pid> <seconds>` | Logs average and 1% low FPS for that process to `fpstest.txt` |
-| `--run` | Runs from any folder, instead of acting as the setup program |
+| **CPU** 64°C / 9% | Processor temperature and how busy it is |
+| **GPU** 44°C / 19% | Graphics card temperature and how busy it is |
+| **↓ ↑** | Download and upload speed |
+| **RAM** | Memory in use |
+| **CPU / GPU W** | How much power the processor and graphics card are drawing |
+| **🖱 ⌨ 🎧** | Battery level of your wireless mouse, keyboard or headset |
+| **FPS** 144 / 1% 98 | Average FPS and 1% low of the game in front, over the last 10 seconds. Off by default |
 
-## Differences from the C# version
+> [!NOTE]
+> **Now built in Rust.** TaskbarStats is a single ~4 MB app with nothing else to install. It starts instantly and uses about 4 MB of memory.
 
-- **Show menu:** it closes after each click. Win32 menus can't stay open; the C# menu could.
-- **Polling:** batteries and network aren't polled at all while their sections are switched off.
-- **Intel and other non-AMD, non-NVIDIA GPUs:** load only, from Windows counters, with no temperature or power.
-- **NVIDIA:** read through NVML only. LibreHardwareMonitor also uses NvAPI.
+---
+
+## Install
+
+1. Go to **[Releases](../../releases/latest)** and download **`TaskbarStats-Setup.exe`**.
+2. Run it. If Windows shows *"Windows protected your PC"*, click **More info → Run anyway**. This appears because the app isn't signed with a paid certificate.
+3. Click **Yes** on the admin prompt, then **Install**.
+
+That's it. The stats appear on your taskbar, and the app starts automatically with Windows. You can untick this during install.
+
+### Updates
+
+TaskbarStats keeps itself up to date:
+
+- **Automatic.** Each time it starts, it checks GitHub once for a newer release. If there is one, it installs it and restarts, and a short message tells you which version you now have. It doesn't check again while it runs.
+- **Checked before it runs.** Every update is compared with the checksum GitHub publishes for it, and is only installed if they match.
+- **By hand.** Right-click the tray icon → **Check for updates**.
+
+If an update can't be installed, for example because you're offline, a notification tells you and your current version keeps running.
+
+> [!TIP]
+> On a version older than 2.1.0? Download and run the newest `TaskbarStats-Setup.exe` once. It updates in place, keeps your settings, and updates itself from then on.
+
+### Uninstalling
+
+**Settings → Apps → Installed apps → TaskbarStats → Uninstall**. Everything it added is removed.
+
+---
+
+## Using it
+
+Everything is in the **TaskbarStats icon** in the hidden-icons area (the **^** arrow next to the clock). Right-click it:
+
+| Menu item | What it does |
+|---|---|
+| **Show** | Pick which stats appear: CPU, GPU, download/upload, RAM, FPS, power, device batteries |
+| **Display** | Pick which monitor shows the stats |
+| **Start with Windows** | Turn starting at sign-in on or off |
+| **Check for updates** | Check for a newer version now |
+| **Exit** | Close TaskbarStats |
+
+Other things worth knowing:
+
+- **Battery names:** hover over the stats to see the full name of each battery device.
+- **Fits your taskbar:** the stats sit in the free space between your apps and the system tray. When space is tight, they switch from two rows to three compact rows. Only after that do they drop the least important columns, so they never cover your apps.
+- **Several monitors:** pick where the stats appear under **Display** (the main display by default). Each display uses its own taskbar and scaling.
+- **Light and dark:** the text uses the Windows 11 taskbar font, and turns white or black to match your taskbar.
+- **Auto-hide:** if your taskbar auto-hides, the stats hide and appear with it.
+- **Fullscreen:** the stats hide while a fullscreen game or video covers their monitor.
+- **FPS:** turn it on under **Show → FPS**. It works for DirectX games (DX9 to DX12), only for the app in front, and uses nothing while it's off. Apps that draw from a helper process, such as browsers, aren't counted.
+
+---
+
+## Is it safe?
+
+- **Read-only.** It only *reads* temperatures, usage and battery levels. It never changes fan speeds, clock speeds, voltages or device settings.
+- **Online only for updates.** The only thing it ever contacts is GitHub, to check for and download new versions of itself. No tracking, no data sent.
+- **Light.** About 0.2% of one CPU core and 4 MB of memory while showing everything.
+- **Open source.** Everything it does is in this repository, so you can check it yourself.
+
+### Why does it ask for admin?
+
+Windows doesn't let normal apps read **CPU temperature and CPU power**. Every monitoring tool (HWiNFO, Ryzen Master, FanControl and others) needs a small helper **driver** for this.
+
+TaskbarStats uses **PawnIO**, the driver that LibreHardwareMonitor and FanControl use:
+
+- It is digitally signed.
+- It works with Windows security features (Secure Boot, Memory Integrity) turned on.
+- It replaced an older driver that Microsoft Defender flags as unsafe.
+
+The installer adds PawnIO only if it isn't already on your PC. Uninstalling TaskbarStats removes PawnIO too, unless another app had installed it first.
+
+Don't want a driver at all? Uninstall **PawnIO** from Installed apps. TaskbarStats keeps working; CPU temperature and CPU power just show **"—"**.
+
+### What gets installed
+
+| What | Where |
+|---|---|
+| The app | `C:\Program Files\TaskbarStats` |
+| An entry in Installed apps (with Uninstall) | Windows Settings |
+| A Start menu shortcut | Start menu |
+| Start with Windows *(if ticked)* | Task Scheduler, task named `TaskbarStats` |
+| PawnIO driver *(only if missing)* | `C:\Program Files\PawnIO` |
+| Your **Show** and **Display** choices | `HKEY_CURRENT_USER\Software\TaskbarStats` |
+
+Nothing else: no background services, no tracking.
+
+---
+
+## Which device batteries can it show?
+
+A device only appears if it can report its battery. Devices that can't report are simply left out. TaskbarStats looks for devices every minute, so one you switch on or wake up appears within a minute.
+
+| Device | Works? |
+|---|---|
+| Logitech wireless mice, keyboards and headsets (LIGHTSPEED, Unifying, Bolt receivers) | ✅ Yes |
+| Bluetooth devices that show a battery % in Windows Settings | ✅ Should work (not yet tested on a real device) |
+| USB / 2.4 GHz devices using the standard USB battery report | ✅ Should work (not yet tested on a real device) |
+| Most gaming keyboards and mice from other brands | ❌ No. Each brand keeps its battery protocol private |
+
+---
+
+## Requirements
+
+- **Windows 10 or 11**, 64-bit (not ARM). Nothing else to install.
+- **Processors:** AMD or Intel.
+- **Graphics:**
+  - AMD and NVIDIA: temperature, usage and power.
+  - Intel and other graphics: usage only.
+- **Tested on:** AMD Ryzen with Radeon graphics. On other hardware, any reading it can't find shows **"—"**.
+- **Admin:** opening it from the Start menu asks for admin each time. Starting with Windows doesn't.
+
+---
+
+## Credits
+
+- Made by **Christian Ray Aleria**, with contributions from **[Charles Colina](https://github.com/Charlise28)**.
+- CPU sensor access: the [PawnIO](https://pawnio.eu/) driver and its official modules (LGPL-2.1, see [`assets/pawnio`](assets/pawnio)).
+- Sensor methods follow [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor).
