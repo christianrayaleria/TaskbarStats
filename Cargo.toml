@@ -1,6 +1,6 @@
 [package]
 name = "taskbarstats"
-version = "2.1.0"
+version = "2.1.1"
 edition = "2021"
 description = "CPU, GPU, network, RAM, FPS and device batteries on the Windows taskbar (Rust rewrite of TaskbarStats 1.5.2)"
 license = "MIT"

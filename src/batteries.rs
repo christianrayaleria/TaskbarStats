@@ -136,21 +136,41 @@ const SW_ID: u8 = 0x0A;
 struct Dev { file: Rc<File>, input_len: usize, path: String, index: u8, feat: u8, feat_id: u16, name: String, kind: &'static str, last: Option<i32>, misses: u32 }
 struct Logitech { devs: Vec<Dev> }
 
+const DIRECT: u8 = 0xFF;
+
+impl Dev {
+    fn link(&self) -> &'static str {
+        if self.index != DIRECT { return "2.4 GHz"; }
+        let p = self.path.to_lowercase();
+        if p.contains("00001812-") || p.contains("00001124-") { "Bluetooth" } else { "USB" } // HID over GATT / classic Bluetooth HID service
+    }
+}
+
+/// The battery feature's index and id: UNIFIED_BATTERY (0x1004), or the older BATTERY_STATUS (0x1000). None if the device has neither.
+fn battery_feature(f: &File, in_len: usize, idx: u8) -> Option<(u8, u16)> {
+    let r = call(f, in_len, idx, 0, 0, &[0x10, 0x04])?; // IRoot.getFeature
+    let (r, id) = if r.first() == Some(&0) { (call(f, in_len, idx, 0, 0, &[0x10, 0x00])?, 0x1000) } else { (r, 0x1004) };
+    r.first().copied().filter(|&feat| feat != 0).map(|feat| (feat, id))
+}
+
 impl Logitech {
     fn poll(&mut self) -> Vec<Battery> {
         self.rescan(); // pick up newly paired / switched-on / woken devices every minute
-        let mut out = Vec::new();
         for d in &mut self.devs {
             // UnifiedBattery.get_status / BatteryStatus.get_level
             match call(&d.file, d.input_len, d.index, d.feat, if d.feat_id == 0x1004 { 1 } else { 0 }, &[]) {
                 Some(r) => { d.last = r.first().map(|v| *v as i32); d.misses = 0; }
                 None => d.misses += 1,
             }
-            if let Some(p) = d.last { out.push(Battery { name: d.name.clone(), kind: d.kind, link: "2.4 GHz", percent: p }); }
         }
         // a sleeping device keeps its last reading; one that stays silent for 10 minutes (switched off, unpaired) drops out
         self.devs.retain(|d| d.misses < 10);
-        out
+        let answering: Vec<(String, &str)> = self.devs.iter().filter(|d| d.misses == 0).map(|d| (d.name.clone(), d.kind)).collect();
+        self.devs.iter()
+            // the same device answering another way (cable plugged in / pulled out) replaces its silent entry at once
+            .filter(|d| d.misses == 0 || !answering.contains(&(d.name.clone(), d.kind)))
+            .filter_map(|d| d.last.map(|p| Battery { name: d.name.clone(), kind: d.kind, link: d.link(), percent: p }))
+            .collect()
     }
 
     fn rescan(&mut self) {
@@ -161,13 +181,13 @@ impl Logitech {
             let Some(hi) = info(&f) else { continue };
             if hi.vendor != 0x046D || hi.output_len != 20 { continue; }
             let file = Rc::new(f);
-            for i in 1..=6u8 {
+            // A device on a cable or Bluetooth answers as index 0xFF, and also answers every receiver slot: ask it once, as 0xFF.
+            // A receiver has no battery at 0xFF, so its paired devices are asked in slots 1-6.
+            let direct = battery_feature(&file, hi.input_len, DIRECT);
+            let slots: Vec<u8> = if direct.is_some() { vec![DIRECT] } else { (1..=6).collect() };
+            for i in slots {
                 if self.devs.iter().any(|d| d.path == path && d.index == i) { continue; }
-                let Some(mut r) = call(&file, hi.input_len, i, 0, 0, &[0x10, 0x04]) else { continue }; // IRoot.getFeature(UNIFIED_BATTERY)
-                let mut id = 0x1004;
-                if r.first() == Some(&0) { match call(&file, hi.input_len, i, 0, 0, &[0x10, 0x00]) { Some(x) => { r = x; id = 0x1000; } None => continue } } // older BATTERY_STATUS
-                let Some(&feat) = r.first() else { continue };
-                if feat == 0 { continue; }
+                let Some((feat, id)) = (if i == DIRECT { direct } else { battery_feature(&file, hi.input_len, i) }) else { continue };
                 let (name, kind) = describe(&file, hi.input_len, i);
                 self.devs.push(Dev { file: file.clone(), input_len: hi.input_len, path: path.clone(), index: i, feat, feat_id: id, name, kind, last: None, misses: 0 });
             }

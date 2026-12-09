@@ -93,6 +93,7 @@ pub fn run() {
         bar.add_tool();
         bar.tray(NIM_ADD);
         bar.read_theme();
+        bar.read_autohide();
         // no fast timer: the taskbar tells us when it moves (auto-hide slide, resize, new monitor) and when focus changes
         bar.fg_hook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, null_mut(), Some(win_event), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         SetTimer(hwnd, 1, 1000, None);
@@ -150,6 +151,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_DISPLAYCHANGE => { with(|b| { b.refresh_target(); b.layout_stale = true; b.place(); }); 0 }
         WM_SETTINGCHANGE => {
             if lp != 0 && from_wptr(lp as *const u16) == "ImmersiveColorSet" { with(|b| { b.read_theme(); b.dirty = true; b.place(); }); }
+            with(|b| b.read_autohide()); // taskbar settings broadcast this too
             0
         }
         WM_DESTROY => {
@@ -159,7 +161,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         _ if msg == TASKBAR_CREATED.with(|t| t.get()) && msg != 0 => {
             // explorer restarted: the tray icon is gone and the taskbar is a new window
-            with(|b| { b.tray(NIM_ADD); b.refresh_target(); b.layout_stale = true; b.place(); });
+            with(|b| { b.tray(NIM_ADD); b.read_autohide(); b.refresh_target(); b.layout_stale = true; b.place(); });
             0
         }
         _ => DefWindowProcW(hwnd, msg, wp, lp),
@@ -254,8 +256,9 @@ impl Bar {
             d.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
             d.uCallbackMessage = WM_TRAY;
             d.hIcon = self.icon;
-            let t = w("TaskbarStats");
-            d.szTip[..t.len()].copy_from_slice(&t);
+            // the same text as the stats' tooltip (battery names): with an auto-hide taskbar the stats can't show one
+            let n = self.tip_text.len().min(d.szTip.len() - 1);
+            d.szTip[..n].copy_from_slice(&self.tip_text[..n]);
             Shell_NotifyIconW(op, &d);
         }
     }
@@ -284,6 +287,20 @@ impl Bar {
         self.tip_text = t;
         let ti = self.tool();
         unsafe { SendMessageW(self.tip, TTM_UPDATETIPTEXTW, 0, &ti as *const _ as LPARAM); }
+        self.tray(NIM_MODIFY);
+    }
+
+    /// With an auto-hide taskbar the stats let the mouse through: otherwise the pointer over them counts as leaving the taskbar,
+    /// which hides it (and the stats with it). The battery names are still in the tray icon's tooltip.
+    fn read_autohide(&mut self) {
+        unsafe {
+            let mut abd: APPBARDATA = std::mem::zeroed();
+            abd.cbSize = std::mem::size_of::<APPBARDATA>() as u32;
+            let auto = SHAppBarMessage(ABM_GETSTATE, &mut abd) as u32 & ABS_AUTOHIDE != 0;
+            let ex = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE) as u32;
+            let want = if auto { ex | WS_EX_TRANSPARENT } else { ex & !WS_EX_TRANSPARENT };
+            if want != ex { SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, want as isize); }
+        }
     }
 
     fn read_theme(&mut self) {
@@ -313,7 +330,7 @@ impl Bar {
         self.set_tip(&tip);
 
         self.ticks += 1;
-        if self.ticks % 10 == 0 { self.read_theme(); } // backstop for the theme-change message
+        if self.ticks % 10 == 0 { self.read_theme(); self.read_autohide(); } // backstop for the settings-change messages
         if self.ticks % 30 == 0 { self.layout_stale = true; } // backstop: the event hooks catch nearly every taskbar change
         self.dirty = true;
         self.place();
