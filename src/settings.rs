@@ -36,3 +36,16 @@ pub fn set_monitor(device: &str) {
     reg_set_string(HKCU, KEY, "Monitor", device);
     MONITOR.with(|m| *m.borrow_mut() = Some(device.to_string()));
 }
+
+/// Display style: 0 = text only, 1 = icons and text (default), 2 = icons only.
+pub const TEXT: u32 = 0;
+pub const ICONS_AND_TEXT: u32 = 1;
+pub const ICONS: u32 = 2;
+
+pub fn style() -> u32 { reg_dword(HKCU, KEY, "Style").filter(|v| *v <= ICONS).unwrap_or(ICONS_AND_TEXT) }
+pub fn set_style(v: u32) { reg_set_dword(HKCU, KEY, "Style", v); }
+
+/// Full scale for the power bolt: the highest CPU + GPU watts seen, never below 375 W (a typical CPU 125 W + GPU 250 W).
+pub const POWER_FLOOR: u32 = 375;
+pub fn power_max() -> u32 { reg_dword(HKCU, KEY, "PowerMax").unwrap_or(0).max(POWER_FLOOR) }
+pub fn set_power_max(w: u32) { reg_set_dword(HKCU, KEY, "PowerMax", w); }

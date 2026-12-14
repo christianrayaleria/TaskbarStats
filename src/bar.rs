@@ -27,6 +27,7 @@ const ID_DISPLAY: usize = 200;
 const ID_STARTUP: usize = 300;
 const ID_EXIT: usize = 400;
 const ID_UPDATE: usize = 500;
+const ID_STYLE: usize = 600; // + settings::TEXT / ICONS_AND_TEXT / ICONS
 
 const SECTIONS: [(&str, &str); 7] = [
     ("Cpu", "CPU (temperature, usage)"), ("Gpu", "GPU (temperature, usage)"), ("Net", "Download / upload"), ("Ram", "RAM"),
@@ -51,6 +52,7 @@ struct Bar {
     layout: Option<(i32, i32)>, layout_for: HWND, layout_stale: bool, scanning: bool, last_scan: u64,
     loc_hook: HWINEVENTHOOK, fg_hook: HWINEVENTHOOK, hooked_tray: HWND,
     ticks: u64, startup: bool, displays: Vec<String>,
+    style: u32, power_max: u32, anim: render::Anim, motion: bool, frame_ms: u32, last_frame: u64, frames: u64,
 }
 
 thread_local! {
@@ -89,6 +91,7 @@ pub fn run() {
             layout: None, layout_for: null_mut(), layout_stale: true, scanning: false, last_scan: 0,
             loc_hook: null_mut(), fg_hook: null_mut(), hooked_tray: null_mut(),
             ticks: 0, startup: installer::is_installed_copy() && installer::start_with_windows(), displays: Vec::new(),
+            style: settings::style(), power_max: settings::power_max(), anim: render::Anim { flicker: 1.0, ..Default::default() }, motion: true, frame_ms: 0, last_frame: 0, frames: 0,
         };
         bar.add_tool();
         bar.tray(NIM_ADD);
@@ -130,7 +133,7 @@ unsafe extern "system" fn win_event(_: HWINEVENTHOOK, ev: u32, hwnd: HWND, id_ob
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
-        WM_TIMER => { with(|b| b.tick()); 0 }
+        WM_TIMER => { if wp == 2 { with(|b| b.frame()); } else { with(|b| b.tick()); } 0 }
         WM_TRAY => {
             let m = (lp & 0xFFFF) as u32;
             if m == WM_RBUTTONUP || m == WM_CONTEXTMENU { menu(hwnd); }
@@ -194,6 +197,10 @@ fn menu(hwnd: HWND) {
             Ok(()) => { with(|b| b.startup = on); }
             Err(e) => { message_box(&e, MB_OK | MB_ICONERROR); }
         }
+    } else if (ID_STYLE..=ID_STYLE + settings::ICONS as usize).contains(&cmd) {
+        let v = (cmd - ID_STYLE) as u32;
+        settings::set_style(v);
+        with(|b| { b.style = v; b.tick(); });
     } else if cmd == ID_UPDATE {
         std::thread::spawn(update::check_by_hand);
     } else if cmd == ID_EXIT {
@@ -219,8 +226,13 @@ impl Bar {
             AppendMenuW(display, MF_STRING | flag(cur == dev), ID_DISPLAY + 1 + i, w(&label).as_ptr());
             self.displays.push(dev);
         }
+        let style = CreatePopupMenu();
+        for (v, label) in [(settings::ICONS_AND_TEXT, "Icons and text"), (settings::ICONS, "Icons only"), (settings::TEXT, "Text only")] {
+            AppendMenuW(style, MF_STRING | flag(self.style == v), ID_STYLE + v as usize, w(label).as_ptr());
+        }
         let m = CreatePopupMenu();
         AppendMenuW(m, MF_POPUP, show as usize, w("Show").as_ptr());
+        AppendMenuW(m, MF_POPUP, style as usize, w("Style").as_ptr());
         AppendMenuW(m, MF_POPUP, display as usize, w("Display").as_ptr());
         let installed = installer::is_installed_copy();
         AppendMenuW(m, MF_STRING | flag(installed && self.startup) | if installed { 0 } else { MF_GRAYED }, ID_STARTUP, w("Start with Windows").as_ptr());
@@ -321,10 +333,20 @@ impl Bar {
         if show("Net") { self.net.update(); }
         if show("Fps") { self.fps.start(); } else if self.fps.running() { self.fps.stop(); }
         self.batteries.wanted.store(show("Batteries"), Ordering::Relaxed);
+        self.update_levels(&r);
         self.build_columns(&r);
 
         let bats = self.batteries.current.lock().map(|b| b.clone()).unwrap_or_default();
-        let mut tip = if bats.is_empty() { "TaskbarStats".to_string() } else { bats.iter().map(|b| format!("{} ({})   {}%", b.name, b.link, b.percent)).collect::<Vec<_>>().join("\n") };
+        let mut lines: Vec<String> = Vec::new();
+        if self.style == settings::ICONS { // the icons carry no numbers, so the tooltip does
+            if show("Cpu") { lines.push(format!("CPU {}, {}", fmt::temp(r.cpu_temp), fmt::pct(r.cpu_load))); }
+            if show("Gpu") { lines.push(format!("GPU {}, {}", fmt::temp(r.gpu_temp), fmt::pct(r.gpu_load))); }
+            if show("Net") { lines.push(format!("↓ {}   ↑ {}", fmt::speed(self.net.down), fmt::speed(self.net.up))); }
+            if show("Ram") { lines.push(format!("RAM {}", fmt::pct(r.ram_load))); }
+            if show("Power") { lines.push(format!("CPU {}, GPU {} (bolt full at {} W)", fmt::watt(r.cpu_power), fmt::watt(r.gpu_power), self.power_max)); }
+        }
+        lines.extend(bats.iter().map(|b| format!("{} ({})   {}%", b.name, b.link, b.percent)));
+        let mut tip = if lines.is_empty() { "TaskbarStats".to_string() } else { lines.join("\n") };
         if r.cpu_temp.is_none() && show("Cpu") { tip += "\nCPU temp / watts unavailable (PawnIO driver not loaded)"; }
         if show("Fps") && self.fps.failed { tip += "\nFPS unavailable (could not start the Windows event trace)"; }
         self.set_tip(&tip);
@@ -339,6 +361,7 @@ impl Bar {
     fn build_columns(&mut self, r: &Readings) {
         let show = settings::show;
         self.cols.clear();
+        let style = self.style;
         let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<String>>();
         // with 3 rows the watts go under temperature and usage, and RAM % under the network speeds
         let fold = show("Cpu") && show("Gpu") && show("Power");
@@ -366,10 +389,33 @@ impl Bar {
         if show("Power") {
             self.add(5, s(&[&format!("CPU {}", fmt::watt(r.cpu_power)), &format!("GPU {}", fmt::watt(r.gpu_power)), "CPU 999 W", "GPU 999 W"]), None, fold);
         }
+        if style != settings::TEXT {
+            // the stat's icon goes in front of its lines; icons-only keeps just the icon (values are in the tooltip)
+            let tags = [(1, "cpu"), (2, "gpu"), (3, "net"), (4, "ram"), (5, "power")];
+            for c in self.cols.iter_mut() {
+                if c.two[0].starts_with("FPS") { continue; } // FPS shares the CPU's priority but has no icon
+                let Some(&(_, tag)) = tags.iter().find(|(p, _)| *p == c.prio) else { continue };
+                let tag = format!("{}{tag}", render::ICON);
+                if style == settings::ICONS { c.two = vec![tag]; c.three = None; c.skip3 = false; }
+                else { c.two.insert(0, tag.clone()); if let Some(t) = &mut c.three { t.insert(0, tag); } }
+            }
+        }
         // one icon + % per device that reported a battery; devices that can't report never appear
         if show("Batteries") {
             let bats = self.batteries.current.lock().map(|b| b.clone()).unwrap_or_default();
-            for b in bats { self.add(6, vec![glyph(b.kind), format!("{}%", b.percent)], None, false); }
+            self.anim.liquid = style != settings::TEXT && !bats.is_empty();
+            for b in bats {
+                let pct = format!("{}%", b.percent);
+                // icon styles: the device's outline filled with liquid to its level; text only: the Fluent glyph as before
+                let col = match style {
+                    settings::TEXT => vec![glyph(b.kind), pct],
+                    settings::ICONS => vec![format!("{}bat:{}:{}", render::ICON, b.kind, b.percent)],
+                    _ => vec![format!("{}bat:{}:{}", render::ICON, b.kind, b.percent), pct],
+                };
+                self.add(6, col, None, false);
+            }
+        } else {
+            self.anim.liquid = false;
         }
     }
 
@@ -458,6 +504,44 @@ impl Bar {
 
     fn hide(&mut self) {
         if self.visible { unsafe { ShowWindow(self.hwnd, SW_HIDE); } self.visible = false; }
+        self.set_animating(false);
+    }
+
+    /// Icon levels for this second, and the bolt's learned full scale.
+    fn update_levels(&mut self, r: &Readings) {
+        let a = &mut self.anim;
+        a.cpu = r.cpu_load.unwrap_or(0.0) / 100.0;
+        a.gpu = r.gpu_load.unwrap_or(0.0) / 100.0;
+        a.ram = r.ram_load.unwrap_or(0.0) / 100.0;
+        a.down = render::net_level(self.net.down);
+        a.up = render::net_level(self.net.up);
+        let total = r.cpu_power.unwrap_or(0.0) + r.gpu_power.unwrap_or(0.0);
+        if total > self.power_max as f32 { self.power_max = total.ceil() as u32; settings::set_power_max(self.power_max); } // a new peak becomes the full scale
+        a.power = render::power_level(total, self.power_max);
+        if self.ticks % 10 == 0 {
+            let mut on = 1i32;
+            unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &mut on as *mut i32 as _, 0); }
+            self.motion = on != 0; // Windows' "Animation effects" setting: off = still icons
+        }
+    }
+
+    /// Runs the frame timer at the rate the icons need right now (render::frame_ms), or stops it.
+    fn set_animating(&mut self, on: bool) {
+        let ms = if on { render::frame_ms(&self.anim) } else { 0 };
+        if ms == self.frame_ms { return; }
+        unsafe { if ms > 0 { if self.frame_ms == 0 { self.last_frame = now_ms(); } SetTimer(self.hwnd, 2, ms, None); } else { KillTimer(self.hwnd, 2); } }
+        self.frame_ms = ms;
+    }
+
+    /// One animation frame: move the fans and arrows, flicker the bolt, redraw (the text layer is reused).
+    fn frame(&mut self) {
+        if !self.visible || self.frame_ms == 0 { return; }
+        let now = now_ms();
+        let dt = (now.saturating_sub(self.last_frame)).min(200) as f32 / 1000.0;
+        self.last_frame = now;
+        self.frames += 1;
+        render::advance(&mut self.anim, dt, self.frames);
+        render::frame(self.hwnd, &mut self.fonts, &self.anim, self.fg);
     }
 
     fn place(&mut self) {
@@ -491,11 +575,12 @@ impl Bar {
             let (list, gap, rows, w) = self.fit(tray_left - apps_right - 2 * margin);
             if list.is_empty() { self.hide(); return; }
             if !self.visible { ShowWindow(self.hwnd, SW_SHOWNOACTIVATE); self.visible = true; }
+            self.set_animating(self.style != settings::TEXT && self.motion);
             if rows != self.shown_rows || gap != self.gap_used || list != self.shown { self.dirty = true; }
             self.shown = list; self.gap_used = gap; self.shown_rows = rows;
             let (x, y) = (tray_left - w - margin, tb.top);
             if self.dirty || (w, h) != self.drawn {
-                render::paint(self.hwnd, x, y, w, h, &mut self.fonts, &self.shown, gap, rows, self.fg);
+                render::paint(self.hwnd, x, y, w, h, &mut self.fonts, &self.shown, gap, rows, self.fg, &self.anim);
                 self.drawn = (w, h);
                 self.placed_at = (x, y);
                 self.dirty = false;

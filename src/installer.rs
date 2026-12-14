@@ -46,9 +46,16 @@ pub fn version(s: &str) -> (u32, u32, u32) {
 pub fn run_setup() {
     let current = env!("CARGO_PKG_VERSION");
     if let Some(installed) = reg_string(HKLM, UNINSTALL_KEY, "DisplayVersion").filter(|_| std::path::Path::new(&exe()).exists()) {
-        if version(&installed) >= version(current) {
-            let what = if version(&installed) == version(current) { "This version".to_string() } else { format!("A newer version ({installed})") };
-            message_box(&format!("{what} of {NAME} is already installed ({installed}). Nothing to do."), MB_OK | MB_ICONINFORMATION);
+        if version(&installed) > version(current) {
+            message_box(&format!("A newer version of {NAME} is already installed ({installed}). Nothing to do."), MB_OK | MB_ICONINFORMATION);
+            return;
+        }
+        if version(&installed) == version(current) {
+            if message_box(&format!("{NAME} {installed} is already installed.\n\nReinstall it?"), MB_YESNO | MB_ICONQUESTION) != IDYES { return; }
+            match install(start_with_windows()) {
+                Ok(()) => message_box(&format!("{NAME} {current} was reinstalled and restarted."), MB_OK | MB_ICONINFORMATION),
+                Err(e) => message_box(&format!("Reinstall failed: {e}"), MB_OK | MB_ICONERROR),
+            };
             return;
         }
         // older copy (C# or Rust): overwrite and restart it, keeping the user's startup choice

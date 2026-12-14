@@ -37,6 +37,21 @@ CPU 9%     GPU 19%    ↑ 15.8 KB/s    21.5 / 31.1 GB   GPU 80 W
 | **🖱 ⌨ 🎧** | Battery level of your wireless mouse, keyboard or headset |
 | **FPS** 144 / 1% 98 | Average FPS and 1% low of the game in front, over the last 10 seconds. Off by default |
 
+### Animated icons
+
+Each stat can have its own small animated icon, drawn in the taskbar's text color:
+
+| Icon | What moves |
+|---|---|
+| **CPU fan** | Spins faster as the processor gets busier |
+| **GPU card** (two fans) | Both fans spin, in opposite directions, faster as the graphics card gets busier |
+| **Download / upload arrows** | Blue arrows fall for download, green arrows rise for upload, each at its own speed. Still when nothing is moving |
+| **RAM stick** | Its 6 chips light up as memory fills (each chip ≈ 17%) |
+| **Power bolt** | Flickers brighter as the CPU and GPU draw more power, compared with the highest power seen on your PC |
+| **Mouse / keyboard / headset** | The device's outline fills with liquid to its battery level: green 100–50%, light green 49–21%, yellow 20–10%, red 9–0% |
+
+Pick how the stats look under **Style** in the tray menu: **Icons and text** (default), **Icons only**, or **Text only**. With Windows' *Animation effects* turned off, the icons stay still.
+
 > [!NOTE]
 > **Now built in Rust.** TaskbarStats is a single ~4 MB app with nothing else to install. It starts instantly and uses about 4 MB of memory.
 
@@ -76,6 +91,7 @@ Everything is in the **TaskbarStats icon** in the hidden-icons area (the **^** a
 | Menu item | What it does |
 |---|---|
 | **Show** | Pick which stats appear: CPU, GPU, download/upload, RAM, FPS, power, device batteries |
+| **Style** | Icons and text, Icons only, or Text only |
 | **Display** | Pick which monitor shows the stats |
 | **Start with Windows** | Turn starting at sign-in on or off |
 | **Check for updates** | Check for a newer version now |
@@ -109,6 +125,17 @@ TaskbarStats is built to stay out of your way. **[Charles Colina](https://github
 
 1.6 ms of CPU per second is about 0.2% of a single core.
 
+**The animated icons (2.2.0)** were measured the same way on a Ryzen 7 7800X3D with the taskbar shown. Text only uses the same as before (or slightly less); the icons add about 1 ms of CPU per second, which is about 0.1% of one core:
+
+| Style | CPU | Wake-ups | Memory (private) |
+|---|---|---|---|
+| 2.1.1 (before icons) | 5.3 M cycles/s | 24 /s | 5.3 MB |
+| 2.2.0 Text only | 4.6 M cycles/s | 14 /s | 5.5 MB |
+| 2.2.0 Icons and text | 9.3 M cycles/s | 29 /s | 5.8 MB |
+| 2.2.0 Icons only | 8.8 M cycles/s | 30 /s | 6.0 MB |
+
+The icons only redraw as often as they visibly move (2 to 10 times a second), and not at all while the stats are hidden.
+
 <details>
 <summary><b>Test setup and full reports</b></summary>
 
@@ -127,7 +154,7 @@ TaskbarStats is built to stay out of your way. **[Charles Colina](https://github
 
 - **Read-only.** It only *reads* temperatures, usage and battery levels. It never changes fan speeds, clock speeds, voltages or device settings.
 - **Online only for updates.** The only thing it ever contacts is GitHub, to check for and download new versions of itself. No tracking, no data sent.
-- **Light.** About 0.2% of one CPU core and 4 MB of memory while showing everything.
+- **Light.** About 0.2% of one CPU core and 4–6 MB of memory while showing everything, a little more with the animated icons.
 - **Open source.** Everything it does is in this repository, so you can check it yourself.
 
 ### Why does it ask for admin?
@@ -153,7 +180,7 @@ Don't want a driver at all? Uninstall **PawnIO** from Installed apps. TaskbarSta
 | A Start menu shortcut | Start menu |
 | Start with Windows *(if ticked)* | Task Scheduler, task named `TaskbarStats` |
 | PawnIO driver *(only if missing)* | `C:\Program Files\PawnIO` |
-| Your **Show** and **Display** choices | `HKEY_CURRENT_USER\Software\TaskbarStats` |
+| Your **Show**, **Style** and **Display** choices, and the highest power seen (for the bolt) | `HKEY_CURRENT_USER\Software\TaskbarStats` |
 
 Nothing else: no background services, no tracking.
 

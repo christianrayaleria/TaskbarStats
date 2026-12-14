@@ -1,5 +1,5 @@
 // Development checks without a UI: --selftest, --layouttest, --fpstest <pid> <seconds> (same as 1.5.2).
-use crate::{batteries, fmt, fps, installer, layout, update, win::*};
+use crate::{batteries, fmt, fps, installer, layout, render, update, win::*};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowExW, FindWindowW};
@@ -31,6 +31,15 @@ pub fn run() {
         "8d314d386eaec2a7618667dac4336dd925ffdac6dcf1f01dd2b23554cb8e3da7".into())), "update parse");
     check(update::parse(&json.replace("\"digest\":\"sha256:8D", "\"x\":\"")).is_none(), "update without checksum");
     check(installer::version("2.10.0") > installer::version("2.9.9") && installer::version("2.1.0") > installer::version("2.0.0"), "version compare");
+    // icon maths: network speed on a log scale, bolt against the learned max, animation steps that can't alias
+    check(render::net_level(500.0) == 0.0 && (render::net_level(1_000_000.0) - 0.6).abs() < 1e-4 && render::net_level(1e9) == 1.0, "net level");
+    check(render::power_level(187.5, 375) == 0.5 && render::power_level(500.0, 375) == 1.0 && render::power_level(0.0, 375) == 0.0, "power level");
+    let mut a = render::Anim { cpu: 1.0, down: 1.0, ..Default::default() };
+    render::advance(&mut a, 0.1, 1); // the shortest frame
+    check(a.cpu_angle <= 36.0 && a.down_pos <= 5.5 && a.gpu_angle == 0.0 && a.up_pos == 0.0, "frame steps under half a blade / arrow");
+    let z = render::Anim::default();
+    check(render::frame_ms(&z) == 0 && render::frame_ms(&render::Anim { cpu: 1.0, ..z }) == 100
+        && render::frame_ms(&render::Anim { cpu: 0.02, ..z }) == 500 && render::frame_ms(&render::Anim { power: 0.3, ..z }) == 250, "frame rate");
     check(update::sha256_hex(b"abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "sha256");
     out("selftest.txt", &if fails.is_empty() { vec!["ok".to_string()] } else { fails });
 }
