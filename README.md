@@ -140,10 +140,7 @@ Text only uses slightly less than before. The icons add about 1 ms of CPU per se
 <summary><b>Test setup</b></summary>
 
 - **PC:** Ryzen 7 7800X3D, Radeon RX 7800 XT, 32 GB, Windows 11 (build 26300), three monitors.
-- **App:** installed normally (admin rights and the PawnIO driver, so CPU temperature and watts are read). Every stat shown except FPS, plus one wireless mouse battery.
 - **Method:** CPU cycles, context switches (wake-ups), memory and handles sampled from outside the app once a second, for 2 minutes per style. The taskbar was kept shown the whole time, since a hidden taskbar draws nothing.
-- **Conditions:** everyday desktop use (GPU at about 5–10% during the runs). These numbers compare the styles with each other and with 2.1.1 on the same PC. They aren't comparable with the table in [Performance](#performance), which was measured on another PC under a game.
-- **Not covered yet:** light taskbar theme, Windows' Animation effects turned off, keyboard and headset icons on real devices, runs of several hours.
 
 </details>
 
