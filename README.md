@@ -123,27 +123,6 @@ Pick how the stats look under **Style** in the tray menu: **Icons and text** (de
 | **Power bolt** | Brightness = CPU W + GPU W ÷ the highest total seen. That max starts at 375 W, rises whenever you go past it, and is remembered between restarts |
 | **Device batteries** | Liquid level = the battery %, color by the bands above |
 
-### Icon performance
-
-The icons only redraw as often as they visibly move: each one asks for a new frame only when it would move a visible step, between 2 and 10 times a second. The numbers are still drawn once a second, and nothing is drawn while the stats are hidden.
-
-| | CPU | Wake-ups | Memory (private) |
-|---|---|---|---|
-| 2.1.1 (before icons) | 5.3 M cycles/s (1.3 ms/s) | 24 /s | 5.3 MB |
-| 2.2.0 Text only | **4.6 M cycles/s (1.1 ms/s)** | **14 /s** | 5.5 MB |
-| 2.2.0 Icons and text | 9.3 M cycles/s (2.2 ms/s) | 29 /s | 5.8 MB |
-| 2.2.0 Icons only | 8.8 M cycles/s (2.1 ms/s) | 30 /s | 6.0 MB |
-
-Text only uses slightly less than before. The icons add about 1 ms of CPU per second, which is about 0.1% of one core.
-
-<details>
-<summary><b>Test setup</b></summary>
-
-- **PC:** Ryzen 7 7800X3D, Radeon RX 7800 XT, 32 GB, Windows 11 (build 26300), three monitors.
-- **Method:** CPU cycles, context switches (wake-ups), memory and handles sampled from outside the app once a second, for 2 minutes per style. The taskbar was kept shown the whole time, since a hidden taskbar draws nothing.
-
-</details>
-
 ---
 
 ## Performance
@@ -171,6 +150,27 @@ TaskbarStats is built to stay out of your way. **[Charles Colina](https://github
 - **Full reports:**
   - [PERFORMANCE.md](PERFORMANCE.md): 1.3.1 → 1.5.2, what was found and fixed.
   - [COMPARISON.md](COMPARISON.md): 1.5.2 → 2.0.0.
+
+</details>
+
+### Icon performance
+
+The icons only redraw as often as they visibly move: each one asks for a new frame only when it would move a visible step, between 2 and 10 times a second. The numbers are still drawn once a second, and nothing is drawn while the stats are hidden.
+
+| | CPU | Wake-ups | Memory (private) |
+|---|---|---|---|
+| 2.1.1 (before icons) | 5.3 M cycles/s (1.3 ms/s) | 24 /s | 5.3 MB |
+| 2.2.0 Text only | **4.6 M cycles/s (1.1 ms/s)** | **14 /s** | 5.5 MB |
+| 2.2.0 Icons and text | 9.3 M cycles/s (2.2 ms/s) | 29 /s | 5.8 MB |
+| 2.2.0 Icons only | 8.8 M cycles/s (2.1 ms/s) | 30 /s | 6.0 MB |
+
+Text only uses slightly less than before. The icons add about 1 ms of CPU per second, which is about 0.1% of one core.
+
+<details>
+<summary><b>Test setup</b></summary>
+
+- **PC:** Ryzen 7 7800X3D, Radeon RX 7800 XT, 32 GB, Windows 11 (build 26300), three monitors.
+- **Method:** CPU cycles, context switches (wake-ups), memory and handles sampled from outside the app once a second, for 2 minutes per style. The taskbar was kept shown the whole time, since a hidden taskbar draws nothing.
 
 </details>
 
