@@ -16,6 +16,7 @@
 <p align="center">
   <a href="#install">Install</a> ·
   <a href="#using-it">Using it</a> ·
+  <a href="#animated-icons">Animated icons</a> ·
   <a href="#performance">Performance</a> ·
   <a href="#is-it-safe">Is it safe?</a> ·
   <a href="#which-device-batteries-can-it-show">Device batteries</a> ·
@@ -37,20 +38,7 @@ CPU 9%     GPU 19%    ↑ 15.8 KB/s    21.5 / 31.1 GB   GPU 80 W
 | **🖱 ⌨ 🎧** | Battery level of your wireless mouse, keyboard or headset |
 | **FPS** 144 / 1% 98 | Average FPS and 1% low of the game in front, over the last 10 seconds. Off by default |
 
-### Animated icons
-
-Each stat can have its own small animated icon, drawn in the taskbar's text color:
-
-| Icon | What moves |
-|---|---|
-| **CPU fan** | Spins faster as the processor gets busier |
-| **GPU card** (two fans) | Both fans spin, in opposite directions, faster as the graphics card gets busier |
-| **Download / upload arrows** | Blue arrows fall for download, green arrows rise for upload, each at its own speed. Still when nothing is moving |
-| **RAM stick** | Its 6 chips light up as memory fills (each chip ≈ 17%) |
-| **Power bolt** | Flickers brighter as the CPU and GPU draw more power, compared with the highest power seen on your PC |
-| **Mouse / keyboard / headset** | The device's outline fills with liquid to its battery level: green 100–50%, light green 49–21%, yellow 20–10%, red 9–0% |
-
-Pick how the stats look under **Style** in the tray menu: **Icons and text** (default), **Icons only**, or **Text only**. With Windows' *Animation effects* turned off, the icons stay still.
+Each stat can also have its own animated icon: see [Animated icons](#animated-icons).
 
 > [!NOTE]
 > **Now built in Rust.** TaskbarStats is a single ~4 MB app with nothing else to install. It starts instantly and uses about 4 MB of memory.
@@ -109,6 +97,58 @@ Other things worth knowing:
 
 ---
 
+## Animated icons
+
+Each stat can have its own small animated icon, drawn in the taskbar's text color:
+
+| Icon | What moves |
+|---|---|
+| **CPU fan** | Spins faster as the processor gets busier |
+| **GPU card** (two fans) | Both fans spin, in opposite directions, faster as the graphics card gets busier |
+| **Download / upload arrows** | Blue arrows fall for download, green arrows rise for upload, each at its own speed. Still when nothing is moving |
+| **RAM stick** | Its 6 chips light up as memory fills (each chip ≈ 17%) |
+| **Power bolt** | Flickers brighter as the CPU and GPU draw more power, compared with the highest power seen on your PC |
+| **Mouse / keyboard / headset** | The device's outline fills with liquid to its battery level: green 100–50%, light green 49–21%, yellow 20–10%, red 9–0% |
+
+
+Pick how the stats look under **Style** in the tray menu: **Icons and text** (default), **Icons only**, or **Text only**. With Windows' *Animation effects* turned off, the icons stay still.
+
+### How each icon is calculated
+
+| Icon | Calculation |
+|---|---|
+| **CPU / GPU fans** | Spin speed = usage × 300° per second (100% ≈ 0.8 turns a second) |
+| **Download / upload arrows** | Speed on a log scale: still below 1 KB/s, 10 KB/s = 20%, 1 MB/s = 60%, 100 MB/s or more = full speed |
+| **RAM stick** | Chips lit = RAM in use ÷ installed RAM × 6, rounded down (49% → 2, 69% → 4, 100% → 6) |
+| **Power bolt** | Brightness = CPU W + GPU W ÷ the highest total seen. That max starts at 375 W, rises whenever you go past it, and is remembered between restarts |
+| **Device batteries** | Liquid level = the battery %, color by the bands above |
+
+### Icon performance
+
+The icons only redraw as often as they visibly move: each one asks for a new frame only when it would move a visible step, between 2 and 10 times a second. The numbers are still drawn once a second, and nothing is drawn while the stats are hidden.
+
+| | CPU | Wake-ups | Memory (private) |
+|---|---|---|---|
+| 2.1.1 (before icons) | 5.3 M cycles/s (1.3 ms/s) | 24 /s | 5.3 MB |
+| 2.2.0 Text only | **4.6 M cycles/s (1.1 ms/s)** | **14 /s** | 5.5 MB |
+| 2.2.0 Icons and text | 9.3 M cycles/s (2.2 ms/s) | 29 /s | 5.8 MB |
+| 2.2.0 Icons only | 8.8 M cycles/s (2.1 ms/s) | 30 /s | 6.0 MB |
+
+Text only uses slightly less than before. The icons add about 1 ms of CPU per second, which is about 0.1% of one core.
+
+<details>
+<summary><b>Test setup</b></summary>
+
+- **PC:** Ryzen 7 7800X3D, Radeon RX 7800 XT, 32 GB, Windows 11 (build 26300), three monitors.
+- **App:** installed normally (admin rights and the PawnIO driver, so CPU temperature and watts are read). Every stat shown except FPS, plus one wireless mouse battery.
+- **Method:** CPU cycles, context switches (wake-ups), memory and handles sampled from outside the app once a second, for 2 minutes per style. The taskbar was kept shown the whole time, since a hidden taskbar draws nothing.
+- **Conditions:** everyday desktop use (GPU at about 5–10% during the runs). These numbers compare the styles with each other and with 2.1.1 on the same PC. They aren't comparable with the table in [Performance](#performance), which was measured on another PC under a game.
+- **Not covered yet:** light taskbar theme, Windows' Animation effects turned off, keyboard and headset icons on real devices, runs of several hours.
+
+</details>
+
+---
+
 ## Performance
 
 TaskbarStats is built to stay out of your way. **[Charles Colina](https://github.com/Charlise28)** measured each version on the same PC, under the same conditions, with a DirectX game running throughout:
@@ -124,17 +164,6 @@ TaskbarStats is built to stay out of your way. **[Charles Colina](https://github
 | Download size | 77 MB | 191 MB | **3.9 MB** |
 
 1.6 ms of CPU per second is about 0.2% of a single core.
-
-**The animated icons (2.2.0)** were measured the same way on a Ryzen 7 7800X3D with the taskbar shown. Text only uses the same as before (or slightly less); the icons add about 1 ms of CPU per second, which is about 0.1% of one core:
-
-| Style | CPU | Wake-ups | Memory (private) |
-|---|---|---|---|
-| 2.1.1 (before icons) | 5.3 M cycles/s | 24 /s | 5.3 MB |
-| 2.2.0 Text only | 4.6 M cycles/s | 14 /s | 5.5 MB |
-| 2.2.0 Icons and text | 9.3 M cycles/s | 29 /s | 5.8 MB |
-| 2.2.0 Icons only | 8.8 M cycles/s | 30 /s | 6.0 MB |
-
-The icons only redraw as often as they visibly move (2 to 10 times a second), and not at all while the stats are hidden.
 
 <details>
 <summary><b>Test setup and full reports</b></summary>
