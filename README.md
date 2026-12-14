@@ -87,11 +87,12 @@ Everything is in the **TaskbarStats icon** in the hidden-icons area (the **^** a
 
 Other things worth knowing:
 
-- **Battery names:** hover over the stats, or over the TaskbarStats tray icon, to see the full name of each battery device.
+- **Click-through:** the stats never get in the way. Clicks and right-clicks go straight to the taskbar underneath.
+- **Battery names:** hover over the TaskbarStats tray icon to see the full name of each battery device.
 - **Fits your taskbar:** the stats sit in the free space between your apps and the system tray. When space is tight, they switch from two rows to three compact rows. Only after that do they drop the least important columns, so they never cover your apps.
 - **Several monitors:** pick where the stats appear under **Display** (the main display by default). Each display uses its own taskbar and scaling.
 - **Light and dark:** the text uses the Windows 11 taskbar font, and turns white or black to match your taskbar.
-- **Auto-hide:** if your taskbar auto-hides, the stats hide and appear with it. The mouse passes through them, so the taskbar stays open while you point at them. Hover the tray icon for battery names.
+- **Auto-hide:** if your taskbar auto-hides, the stats hide and appear with it, and the taskbar stays open while you point at them.
 - **Fullscreen:** the stats hide while a fullscreen game or video covers their monitor.
 - **FPS:** turn it on under **Show → FPS**. It works for DirectX games (DX9 to DX12), only for the app in front, and uses nothing while it's off. Apps that draw from a helper process, such as browsers, aren't counted.
 
