@@ -42,7 +42,7 @@ CPU 9%     GPU 19%    ↑ 15.8 KB/s    21.5 / 31.1 GB   3.5 / 16.0 GB   GPU 80 W
 Each stat can also have its own animated icon: see [Animated icons](#animated-icons).
 
 > [!NOTE]
-> **Now built in Rust.** TaskbarStats is a single ~4 MB app with nothing else to install. It starts instantly and uses about 4 MB of memory.
+> **Now built in Rust.** TaskbarStats is a single ~4 MB app with nothing else to install. It starts instantly and uses about 5-9 MB of memory.
 
 ---
 
