@@ -241,7 +241,7 @@ impl Bar {
         }
         let mode = CreatePopupMenu();
         AppendMenuW(mode, MF_STRING | flag(!self.oled), ID_MODE, w("Classic").as_ptr());
-        AppendMenuW(mode, MF_STRING | flag(self.oled), ID_MODE + 1, w("OLED (fade out until the pointer is on the taskbar)").as_ptr());
+        AppendMenuW(mode, MF_STRING | flag(self.oled), ID_MODE + 1, w("OLED").as_ptr());
         let m = CreatePopupMenu();
         AppendMenuW(m, MF_POPUP, show as usize, w("Show").as_ptr());
         AppendMenuW(m, MF_POPUP, style as usize, w("Style").as_ptr());
