@@ -1,4 +1,4 @@
-// Embeds the icon, manifest and version info, and the official PawnIO setup (downloaded once and hash-checked, like the C# build).
+// Embeds the icon, manifest and version info, and the official PawnIO setup (downloaded once and hash-checked).
 use sha2::{Digest, Sha256};
 use std::{env, fs, path::PathBuf, process::Command};
 

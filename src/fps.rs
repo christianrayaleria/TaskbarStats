@@ -5,7 +5,7 @@
 // No trace session exists unless FPS is switched on; the provider is filtered to the foreground process, and switched off while the
 // bar is hidden. Struct offsets are the x64 SDK layout (checked against the headers).
 use crate::win::w;
-use std::ptr::{null, null_mut};
+use std::ptr::null;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 use windows_sys::core::GUID;
@@ -140,8 +140,6 @@ impl Fps {
         self.apply();
     }
 
-    pub fn force_target(&mut self, pid: u32) { TARGET.store(pid, Ordering::Relaxed); self.apply(); } // tests only
-
     pub fn set_paused(&mut self, v: bool) {
         if self.paused == v { return; }
         self.paused = v;
@@ -175,7 +173,7 @@ impl Fps {
     /// DXGI frames when the game sends them (DirectX 10-12, most precise), otherwise the kernel's (Vulkan, OpenGL, DirectX 9).
     pub fn read(&self) -> Option<(i32, i32)> { self.read_from(0).or_else(|| self.read_from(1)) }
 
-    pub fn read_from(&self, ring: usize) -> Option<(i32, i32)> {
+    fn read_from(&self, ring: usize) -> Option<(i32, i32)> {
         if !self.running() { return None; }
         let copy: Vec<i64> = {
             let r = FRAMES[ring].lock().ok()?;
@@ -208,6 +206,3 @@ pub fn compute(t: &[f64]) -> Option<(i32, i32)> {
     let low = if worst > 0.0 { (k as f64 / worst).round() as i32 } else { 0 };
     Some(((d.len() as f64 / span).round() as i32, low))
 }
-
-#[allow(dead_code)]
-fn _unused() { let _ = null_mut::<u8>(); }

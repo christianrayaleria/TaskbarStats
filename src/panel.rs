@@ -12,7 +12,6 @@ use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::System::Registry::HKEY_CURRENT_USER;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -457,25 +456,16 @@ impl Panel {
 fn rgb(argb: u32) -> u32 { ((argb & 0xFF) << 16) | (argb & 0xFF00) | ((argb >> 16) & 0xFF) }
 
 unsafe fn rounded(g: *mut gp::GpGraphics, x: f32, y: f32, w: f32, h: f32, r: f32, fill: u32, line: u32, s: f32) {
-    let shape = |path: *mut gp::GpPath, x: f32, y: f32, w: f32, h: f32| {
-        if r <= 0.0 { gp::GdipAddPathRectangle(path, x, y, w, h); return; }
-        let d = (2.0 * r).min(w).min(h);
-        gp::GdipAddPathArc(path, x, y, d, d, 180.0, 90.0);
-        gp::GdipAddPathArc(path, x + w - d, y, d, d, 270.0, 90.0);
-        gp::GdipAddPathArc(path, x + w - d, y + h - d, d, d, 0.0, 90.0);
-        gp::GdipAddPathArc(path, x, y + h - d, d, d, 90.0, 90.0);
-        gp::GdipClosePathFigure(path);
-    };
     let mut path = null_mut();
     gp::GdipCreatePath(gp::FillModeAlternate, &mut path);
     if fill >> 24 != 0 {
-        shape(path, x, y, w, h);
+        render::add_round_rect(path, x, y, w, h, r);
         let mut b = null_mut(); gp::GdipCreateSolidFill(fill, &mut b); gp::GdipFillPath(g, b as _, path); gp::GdipDeleteBrush(b as _);
     }
     if line >> 24 != 0 {
         // inset half a pixel so the 1 px border stays crisp
         gp::GdipResetPath(path);
-        shape(path, x + 0.5, y + 0.5, w - 1.0, h - 1.0);
+        render::add_round_rect(path, x + 0.5, y + 0.5, w - 1.0, h - 1.0, r);
         let mut p = null_mut();
         gp::GdipCreatePen1(line, s.max(1.0).floor(), gp::UnitPixel, &mut p);
         gp::GdipDrawPath(g, p, path);
@@ -507,20 +497,18 @@ pub fn open() {
         let (mut dx, mut dy) = (96u32, 96u32);
         GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
         let s = dx as f32 / 96.0;
-        let light = reg_dword(HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "SystemUsesLightTheme") == Some(1);
+        let light = light_theme();
         let px = |v: f32| -(v * s).round() as i32;
         let face = w("Segoe UI");
         let icons = w("Segoe Fluent Icons");
         let font = |size: f32, weight: i32, f: &[u16]| CreateFontW(px(size), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32, CLEARTYPE_QUALITY as u32, 0, f.as_ptr());
         // same order as enum Font
         let fonts = vec![font(13.0, 400, &face), font(14.0, 600, &face), font(11.0, 600, &face), font(12.5, 400, &face), font(15.0, 400, &icons), font(14.0, 400, &face), font(10.0, 400, &icons)];
-        let mut on = 1i32;
-        SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &mut on as *mut i32 as _, 0);
 
         let mut p = Panel {
             hwnd: null_mut(), s, light, fonts, reorder: false, order: settings::order(),
             open: None, hover: None, focus: None, keys: false, drag: None, grab: 0.0, drag_y: 0.0,
-            frame: 0, y_end: 0, dir: 1, animate: on != 0, items: Vec::new(),
+            frame: 0, y_end: 0, dir: 1, animate: animations_on(), items: Vec::new(),
             tile: settings::ORDER.iter().map(|k| (*k, settings::show(k) as u8 as f32)).collect(),
             hov: HashMap::new(), knob: knob_targets(), row_y: HashMap::new(),
             list: None, list_t: 0.0, view_t: 1.0, view_dir: 1.0, h_from: 0, h_to: 0,

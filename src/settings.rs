@@ -1,4 +1,4 @@
-// Per-user display choices, HKCU\Software\TaskbarStats — the same keys as the C# version, so switching between them keeps settings.
+// Per-user display choices, HKCU\Software\TaskbarStats — the same keys as 1.x, so updating keeps them.
 use crate::win::*;
 use std::cell::RefCell;
 use std::collections::HashMap;

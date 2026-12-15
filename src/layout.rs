@@ -1,7 +1,7 @@
 // Where the taskbar's own buttons end and its system tray begins, read through UI Automation (the Windows 11 taskbar is XAML, so its
 // buttons aren't windows). One cached query per scan, on a worker thread, only when the taskbar may have changed.
 // Raw COM: only the v-table slots that are called matter (IUnknown is slots 0-2).
-use crate::win::from_wptr;
+use crate::win::{release, slot};
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
 use std::sync::mpsc::{channel, Sender};
@@ -23,8 +23,6 @@ pub const WM_LAYOUT: u32 = windows_sys::Win32::UI::WindowsAndMessaging::WM_APP +
 #[repr(C)]
 struct RawVariant { vt: u16, r1: u16, r2: u16, r3: u16, val: *mut c_void, extra: usize }
 
-unsafe fn slot(obj: *mut c_void, i: usize) -> *const c_void { *(*(obj as *const *const *const c_void)).add(i) }
-unsafe fn release(obj: *mut c_void) { if !obj.is_null() { let f: unsafe extern "system" fn(*mut c_void) -> u32 = std::mem::transmute(slot(obj, 2)); f(obj); } }
 
 struct Uia { auto: *mut c_void, request: *mut c_void, cond: *mut c_void }
 
@@ -98,14 +96,6 @@ impl Uia {
 
 impl Drop for Uia { fn drop(&mut self) { unsafe { release(self.cond); release(self.request); release(self.auto); } } }
 
-/// One scan, synchronously, on the calling thread (used by --layouttest).
-pub fn measure_now(bar: HWND) -> Option<(i32, i32)> {
-    unsafe {
-        CoInitializeEx(null(), COINIT_MULTITHREADED as u32);
-        Uia::new()?.measure(bar)
-    }
-}
-
 pub fn pack(m: Option<(i32, i32)>) -> isize {
     match m { Some((a, t)) => (((a as i64) << 32) | (t as u32 as i64)) as isize, None => i64::MIN as isize }
 }
@@ -130,6 +120,3 @@ pub fn worker(notify: HWND) -> Sender<usize> {
     }).unwrap();
     tx
 }
-
-#[allow(dead_code)]
-unsafe fn _keep(p: *const u16) -> String { from_wptr(p) }

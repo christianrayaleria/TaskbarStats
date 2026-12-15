@@ -1,4 +1,4 @@
-// Text for each value, matching 1.5.2.
+// Text for each value.
 pub fn temp(v: Option<f32>) -> String { v.map_or("—".into(), |f| format!("{:.0}°C", f)) }
 pub fn pct(v: Option<f32>) -> String { v.map_or("—".into(), |f| format!("{:.0}%", f)) }
 pub fn watt(v: Option<f32>) -> String { v.map_or("—".into(), |f| format!("{:.0} W", f)) }

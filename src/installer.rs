@@ -1,4 +1,4 @@
-// The exe installs itself, like 1.5.2: run it from anywhere and it copies to Program Files, registers in Apps (with uninstall), adds a
+// The exe installs itself: run it from anywhere and it copies to Program Files, registers in Apps (with uninstall), adds a
 // Start menu shortcut, installs the PawnIO driver if missing, and optionally a startup task.
 use crate::win::*;
 use std::ffi::c_void;
@@ -58,7 +58,7 @@ pub fn run_setup() {
             };
             return;
         }
-        // older copy (C# or Rust): overwrite and restart it, keeping the user's startup choice
+        // older copy (any version, 1.x included): overwrite and restart it, keeping the user's startup choice
         match install(start_with_windows()) {
             Ok(()) => message_box(&format!("{NAME} was updated from {installed} to {current} and restarted."), MB_OK | MB_ICONINFORMATION),
             Err(e) => message_box(&format!("Update failed: {e}"), MB_OK | MB_ICONERROR),
@@ -197,10 +197,8 @@ fn stop_other_instances() {
     }
 }
 
-unsafe fn slot(obj: *mut c_void, i: usize) -> *const c_void { *(*(obj as *const *const *const c_void)).add(i) }
-unsafe fn release(obj: *mut c_void) { if !obj.is_null() { let f: unsafe extern "system" fn(*mut c_void) -> u32 = std::mem::transmute(slot(obj, 2)); f(obj); } }
 
-// Start menu shortcut through IShellLinkW + IPersistFile (what WScript.Shell does in the C# version)
+// Start menu shortcut through IShellLinkW + IPersistFile
 unsafe fn make_shortcut(target: &str, workdir: &str, desc: &str, path: &str) -> bool {
     CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32);
     let clsid = GUID::from_u128(0x00021401_0000_0000_C000_000000000046);

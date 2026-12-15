@@ -1,5 +1,5 @@
 // The stats bar: a layered window that sits on a taskbar, between its last app button and its tray, plus the tray icon and menu.
-// Event-driven like 1.5.2: a 1 s tick for the values, WinEvent hooks for taskbar moves and focus changes, nothing faster.
+// Event-driven: a 1 s tick for the values, WinEvent hooks for taskbar moves and focus changes, nothing faster.
 use crate::batteries::{self, Shared};
 use crate::fps::Fps;
 use crate::net::Net;
@@ -49,7 +49,7 @@ fn glyph(kind: &str) -> String {
 struct Col { prio: i32, two: Vec<String>, three: Option<Vec<String>>, skip3: bool }
 
 struct Bar {
-    hwnd: HWND, tip: HWND, tip_text: Vec<u16>, icon: HICON,
+    hwnd: HWND, tip_text: Vec<u16>, icon: HICON,
     sensors: Option<Sensors>, net: Net, fps: Fps, batteries: Arc<Shared>, scan: Sender<usize>,
     fonts: Fonts, fg: (u8, u8, u8), dirty: bool, visible: bool, drawn: (i32, i32), placed_at: (i32, i32),
     cols: Vec<Col>, shown: Vec<Vec<String>>, gap_used: i32, shown_rows: i32,
@@ -97,10 +97,8 @@ pub fn run() {
 
         let mut icon: HICON = null_mut();
         LoadIconMetric(hinst, 1 as _, LIM_SMALL, &mut icon);
-        let tip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, null(), WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX, CW_USEDEFAULT, CW_USEDEFAULT,
-                                  CW_USEDEFAULT, CW_USEDEFAULT, hwnd, null_mut(), hinst, null());
         let mut bar = Bar {
-            hwnd, tip, tip_text: w("TaskbarStats"), icon,
+            hwnd, tip_text: w("TaskbarStats"), icon,
             sensors: None, net: Net::new(), fps: Fps::new(), batteries: batteries::start(settings::show("Batteries")), scan: layout::worker(hwnd),
             fonts: Fonts::new(), fg: (255, 255, 255), dirty: true, visible: false, drawn: (0, 0), placed_at: (i32::MIN, i32::MIN),
             cols: Vec::new(), shown: Vec::new(), gap_used: 18, shown_rows: 2,
@@ -113,7 +111,6 @@ pub fn run() {
             ov_hwnd, ov_fonts: Fonts::new(), ov_on: false, ov_layout: settings::overlay_layout(), ov_locked, gaming: false, ov_cols: Vec::new(),
             ov_shown: false, ov_pos: settings::overlay_pos(), ov_drag: None, ov_lock_x: i32::MAX,
         };
-        bar.add_tool();
         bar.tray(NIM_ADD);
         bar.read_theme();
         // no fast timer: the taskbar tells us when it moves (auto-hide slide, resize, new monitor) and when focus changes
@@ -298,37 +295,16 @@ impl Bar {
         }
     }
 
-    fn tool(&mut self) -> TTTOOLINFOW {
-        let mut ti: TTTOOLINFOW = unsafe { std::mem::zeroed() };
-        ti.cbSize = std::mem::size_of::<TTTOOLINFOW>() as u32;
-        ti.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
-        ti.hwnd = self.hwnd;
-        ti.uId = self.hwnd as usize;
-        ti.lpszText = self.tip_text.as_mut_ptr();
-        ti
-    }
-
-    fn add_tool(&mut self) {
-        let ti = self.tool();
-        unsafe {
-            SendMessageW(self.tip, TTM_ADDTOOLW, 0, &ti as *const _ as LPARAM);
-            SendMessageW(self.tip, TTM_SETMAXTIPWIDTH, 0, 600);
-        }
-    }
-
     fn set_tip(&mut self, text: &str) {
         let t = w(text);
         if t == self.tip_text { return; }
         self.tip_text = t;
-        let ti = self.tool();
-        unsafe { SendMessageW(self.tip, TTM_UPDATETIPTEXTW, 0, &ti as *const _ as LPARAM); }
-        self.tray(NIM_MODIFY);
+        self.tray(NIM_MODIFY); // the tray icon's tooltip (the stats are click-through, so they can't have one)
     }
 
 
     fn read_theme(&mut self) {
-        let light = reg_dword(HKCU, r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "SystemUsesLightTheme") == Some(1);
-        self.fg = if light { (0, 0, 0) } else { (255, 255, 255) };
+        self.fg = if light_theme() { (0, 0, 0) } else { (255, 255, 255) };
     }
 
     fn add(&mut self, prio: i32, two: Vec<String>, three: Option<Vec<String>>, skip3: bool) { self.cols.push(Col { prio, two, three, skip3 }); }
@@ -612,9 +588,7 @@ impl Bar {
         if total > self.power_max as f32 { self.power_max = total.ceil() as u32; settings::set_power_max(self.power_max); } // a new peak becomes the full scale
         a.power = render::power_level(total, self.power_max);
         if self.ticks % 10 == 0 {
-            let mut on = 1i32;
-            unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &mut on as *mut i32 as _, 0); }
-            self.motion = on != 0; // Windows' "Animation effects" setting: off = still icons
+            self.motion = animations_on(); // off = still icons
         }
     }
 

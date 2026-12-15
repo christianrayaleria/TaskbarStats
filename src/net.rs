@@ -1,5 +1,5 @@
 // Download / upload speed over the adapters that have a gateway (real internet links, so virtual adapters don't double count).
-// The adapter list is cached and refreshed only when Windows reports an interface change (60 s backstop), as in 1.5.2.
+// The adapter list is cached and refreshed only when Windows reports an interface change (60 s backstop).
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, Ordering};

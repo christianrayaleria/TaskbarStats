@@ -1,5 +1,5 @@
 // CPU (load, temperature, package power), memory, and the GPU (see gpu.rs). Same sources and formulas as LibreHardwareMonitor uses
-// for the sensors 1.5.2 shows: "Core (Tctl/Tdie)" / "CPU Package" temperature, "Package" power, "CPU Total" load.
+// for the sensors shown: "Core (Tctl/Tdie)" / "CPU Package" temperature, "Package" power, "CPU Total" load.
 use crate::gpu::Gpu;
 use crate::pawnio::{Module, AMD_FAMILY17, INTEL_MSR};
 use std::time::Instant;
@@ -91,7 +91,7 @@ impl Cpu {
             }
             None => (None, None),
         };
-        // 0 means the driver isn't really answering (as in 1.5.2, a 0 reading counts as unavailable)
+        // 0 means the driver isn't really answering (a 0 reading counts as unavailable)
         r.cpu_temp = temp.filter(|t| *t != 0.0);
         r.cpu_power = None;
         if let Some(e) = energy {
@@ -119,7 +119,7 @@ pub fn memory(r: &mut Readings) {
     r.ram_avail = Some((avail / GB) as f32);
 }
 
-/// Only hardware that is on screen is opened and polled (as in 1.5.2): switching a section off closes its driver handles.
+/// Only hardware that is on screen is opened and polled: switching a section off closes its driver handles.
 pub struct Sensors {
     cpu: Option<Cpu>,
     gpu: Option<Gpu>,
@@ -153,7 +153,7 @@ impl Sensors {
     pub fn update(&mut self) {
         if let Some(c) = &mut self.cpu { c.update(&mut self.readings); }
         if self.mem_on { memory(&mut self.readings); }
-        // the GPU driver query is the costliest read, so the GPU refreshes every other second (as in 1.5.2)
+        // the GPU driver query is the costliest read, so the GPU refreshes every other second
         if let Some(g) = &mut self.gpu {
             if self.gpu_tick % 2 == 0 { g.update(&mut self.readings); }
             self.gpu_tick = self.gpu_tick.wrapping_add(1);

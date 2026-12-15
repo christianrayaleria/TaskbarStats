@@ -65,7 +65,7 @@ pub fn reg_delete_tree(root: HKEY, path: &str) {
     }
 }
 
-/// Held for the life of the process; another instance (C# or Rust) sees the name taken and exits.
+/// Held for the life of the process; another instance (any version) sees the name taken and exits.
 pub struct Mutex(HANDLE);
 impl Drop for Mutex { fn drop(&mut self) { unsafe { CloseHandle(self.0); } } }
 pub fn single_instance(name: &str) -> Option<Mutex> {
@@ -153,3 +153,19 @@ pub fn window_class(hwnd: HWND) -> String {
 }
 
 pub fn now_ms() -> u64 { unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() } }
+
+/// A COM object's method pointer (vtable slot i), and Release (slot 2), for the few interfaces called by hand.
+pub unsafe fn slot(obj: *mut std::ffi::c_void, i: usize) -> *const std::ffi::c_void { *(*(obj as *const *const *const std::ffi::c_void)).add(i) }
+pub unsafe fn release(obj: *mut std::ffi::c_void) {
+    if !obj.is_null() { let f: unsafe extern "system" fn(*mut std::ffi::c_void) -> u32 = std::mem::transmute(slot(obj, 2)); f(obj); }
+}
+
+/// Windows is in light mode (Settings → Personalization → Colors → Choose your mode, for Windows itself and the taskbar).
+pub fn light_theme() -> bool { reg_dword(HKCU, r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "SystemUsesLightTheme") == Some(1) }
+
+/// Windows' "Animation effects" setting.
+pub fn animations_on() -> bool {
+    let mut on = 1i32;
+    unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &mut on as *mut i32 as _, 0); }
+    on != 0
+}

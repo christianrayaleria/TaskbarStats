@@ -1,5 +1,5 @@
 // Text measuring and drawing. Draws white text on black into a 32-bit bitmap, turns the coverage into per-pixel alpha in the theme
-// colour, and hands it to Windows as a layered window, so text stays smooth on any taskbar background (as 1.5.2 does with GDI+).
+// colour, and hands it to Windows as a layered window, so text stays smooth on any taskbar background.
 use crate::win::w;
 use std::collections::HashMap;
 use std::ptr::{null, null_mut};
@@ -394,6 +394,17 @@ pub(crate) mod gp {
     pub const PARGB: i32 = 0x000E_200B; // PixelFormat32bppPARGB
 }
 
+/// Adds a rectangle with corner radius r (0 = square corners) to a GDI+ path.
+pub(crate) unsafe fn add_round_rect(path: *mut gp::GpPath, x: f32, y: f32, w: f32, h: f32, r: f32) {
+    if r <= 0.0 { gp::GdipAddPathRectangle(path, x, y, w, h); return; }
+    let d = (2.0 * r).min(w).min(h);
+    gp::GdipAddPathArc(path, x, y, d, d, 180.0, 90.0);
+    gp::GdipAddPathArc(path, x + w - d, y, d, d, 270.0, 90.0);
+    gp::GdipAddPathArc(path, x + w - d, y + h - d, d, d, 0.0, 90.0);
+    gp::GdipAddPathArc(path, x, y + h - d, d, d, 90.0, 90.0);
+    gp::GdipClosePathFigure(path);
+}
+
 pub(crate) fn gdiplus_ready() -> bool {
     static INIT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *INIT.get_or_init(|| unsafe {
@@ -453,12 +464,8 @@ fn device_battery(gr: *mut gp::GpGraphics, g: &G, kind: &str, x: f32, top: f32, 
         let mut path = null_mut();
         gp::GdipCreatePath(gp::FillModeAlternate, &mut path);
         for &(sx, sy, sw, sh, r) in shapes {
-            let ((px, py), (pw, ph), d) = (at(sx, sy), (sw * u, sh * u), 2.0 * r * u);
-            gp::GdipAddPathArc(path, px, py, d, d, 180.0, 90.0);
-            gp::GdipAddPathArc(path, px + pw - d, py, d, d, 270.0, 90.0);
-            gp::GdipAddPathArc(path, px + pw - d, py + ph - d, d, d, 0.0, 90.0);
-            gp::GdipAddPathArc(path, px, py + ph - d, d, d, 90.0, 90.0);
-            gp::GdipClosePathFigure(path);
+            let (px, py) = at(sx, sy);
+            add_round_rect(path, px, py, sw * u, sh * u, r * u);
         }
         let level = b - (b - t) * pct.clamp(0, 100) as f32 / 100.0;
         let amp = if pct > 0 && pct < 100 { 0.6 } else { 0.0 };
