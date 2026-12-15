@@ -80,6 +80,7 @@ Everything is in the **TaskbarStats icon** in the hidden-icons area (the **^** a
 |---|---|
 | **Show** | Pick which stats appear: CPU, GPU, download/upload, RAM, FPS, power, device batteries |
 | **Style** | Icons and text, Icons only, or Text only |
+| **Mode** | **Classic** (always shown) or **OLED** (fades out when you're not using the taskbar) |
 | **Display** | Pick which monitor shows the stats |
 | **Start with Windows** | Turn starting at sign-in on or off |
 | **Check for updates** | Check for a newer version now |
@@ -93,6 +94,7 @@ Other things worth knowing:
 - **Several monitors:** pick where the stats appear under **Display** (the main display by default). Each display uses its own taskbar and scaling.
 - **Light and dark:** the text uses the Windows 11 taskbar font, and turns white or black to match your taskbar.
 - **Auto-hide:** if your taskbar auto-hides, the stats hide and appear with it, and the taskbar stays open while you point at them.
+- **OLED mode:** to protect OLED screens from burn-in, choose **Mode → OLED**. The stats fade out one second after the pointer leaves the taskbar, and fade back in as soon as it touches any part of the taskbar. While faded out, the app stops reading sensors and drawing, and only checks where the pointer is 4 times a second. Classic is the default.
 - **Fullscreen:** the stats hide while a fullscreen game or video covers their monitor.
 - **FPS:** turn it on under **Show → FPS**. It works for DirectX games (DX9 to DX12), only for the app in front, and uses nothing while it's off. Apps that draw from a helper process, such as browsers, aren't counted.
 
@@ -207,7 +209,7 @@ Don't want a driver at all? Uninstall **PawnIO** from Installed apps. TaskbarSta
 | A Start menu shortcut | Start menu |
 | Start with Windows *(if ticked)* | Task Scheduler, task named `TaskbarStats` |
 | PawnIO driver *(only if missing)* | `C:\Program Files\PawnIO` |
-| Your **Show**, **Style** and **Display** choices, and the highest power seen (for the bolt) | `HKEY_CURRENT_USER\Software\TaskbarStats` |
+| Your **Show**, **Style**, **Mode** and **Display** choices, and the highest power seen (for the bolt) | `HKEY_CURRENT_USER\Software\TaskbarStats` |
 
 Nothing else: no background services, no tracking.
 

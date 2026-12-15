@@ -40,6 +40,8 @@ pub fn run() {
     let z = render::Anim::default();
     check(render::frame_ms(&z) == 0 && render::frame_ms(&render::Anim { cpu: 1.0, ..z }) == 100
         && render::frame_ms(&render::Anim { cpu: 0.02, ..z }) == 500 && render::frame_ms(&render::Anim { power: 0.3, ..z }) == 250, "frame rate");
+    check(render::fade_step(255, 0, 250) == 0 && render::fade_step(0, 255, 16) == 17 && render::fade_step(250, 255, 100) == 255
+        && render::fade_step(10, 0, 5000) == 0 && render::fade_step(128, 128, 16) == 128, "OLED fade step");
     check(update::sha256_hex(b"abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "sha256");
     out("selftest.txt", &if fails.is_empty() { vec!["ok".to_string()] } else { fails });
 }

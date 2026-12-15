@@ -16,6 +16,7 @@ pub struct Fonts {
     widths: HashMap<(String, u8), i32>,
     text: (u64, Vec<u32>), // the last drawn text layer, reused by animation frames that only move the icons
     canvas: Canvas,
+    pub alpha: u8, // whole-bar opacity (OLED fade); the pixels themselves never change for it
 }
 
 /// The bar's pixels, kept between paints so an animation frame only redraws the icons: no new bitmaps, DCs or GDI+ objects.
@@ -58,11 +59,11 @@ impl Canvas {
     fn px(&mut self) -> &mut [u32] { unsafe { std::slice::from_raw_parts_mut(self.bits, (self.w * self.h) as usize) } }
 
     /// Hand the pixels to Windows; `dirty` limits the update to that strip (animation frames), None = all of it.
-    fn show(&self, hwnd: HWND, at: Option<POINT>, dirty: Option<RECT>) {
+    fn show(&self, hwnd: HWND, at: Option<POINT>, dirty: Option<RECT>, alpha: u8) {
         unsafe {
             let size = SIZE { cx: self.w, cy: self.h };
             let src = POINT { x: 0, y: 0 };
-            let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+            let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: alpha, AlphaFormat: AC_SRC_ALPHA as u8 };
             let info = UPDATELAYEREDWINDOWINFO {
                 cbSize: std::mem::size_of::<UPDATELAYEREDWINDOWINFO>() as u32, hdcDst: null_mut(),
                 pptDst: at.as_ref().map_or(null(), |p| p as *const POINT), psize: &size, hdcSrc: self.dc, pptSrc: &src,
@@ -87,7 +88,7 @@ impl Fonts {
         let n = unsafe { let o = SelectObject(dc, f); let n = GetTextFaceW(dc, 64, face.as_mut_ptr()); SelectObject(dc, o); DeleteObject(f); n };
         let got = String::from_utf16_lossy(&face[..(n.max(1) - 1) as usize]);
         let family = if got.eq_ignore_ascii_case("Segoe UI Variable Small") { want } else { w("Segoe UI") };
-        Fonts { dpi: 96, h: 0, family, font: null_mut(), icon: null_mut(), font3: null_mut(), icon3: null_mut(), lh: 0, lh3: 0, icon_h: 0, icon3_h: 0, can3: false, dc, widths: HashMap::new(), text: (0, Vec::new()), canvas: Canvas::empty() }
+        Fonts { dpi: 96, h: 0, family, font: null_mut(), icon: null_mut(), font3: null_mut(), icon3: null_mut(), lh: 0, lh3: 0, icon_h: 0, icon3_h: 0, can3: false, dc, widths: HashMap::new(), text: (0, Vec::new()), canvas: Canvas::empty(), alpha: 255 }
     }
 
     fn line(&self, f: HFONT) -> i32 {
@@ -182,6 +183,20 @@ pub fn advance(a: &mut Anim, dt: f32, frame: u64) {
 }
 
 /// How often to draw a frame, in ms: as rarely as still looks smooth, between 100 and 500 ms. 0 = nothing moves, no frames.
+/// OLED fade: opacity moves toward `want` at a full 0..255 sweep per FADE_MS.
+pub const FADE_MS: u64 = 250;
+pub fn fade_step(alpha: u8, want: u8, dt_ms: u64) -> u8 {
+    let step = ((dt_ms.min(FADE_MS) * 255).div_ceil(FADE_MS)) as i32;
+    let (a, t) = (alpha as i32, want as i32);
+    (if a < t { (a + step).min(t) } else { (a - step).max(t) }) as u8
+}
+
+/// Re-shows the last pixels at a new opacity: no redraw.
+pub fn set_alpha(hwnd: HWND, f: &mut Fonts, alpha: u8) {
+    f.alpha = alpha;
+    if !f.canvas.dc.is_null() { f.canvas.show(hwnd, None, None, alpha); }
+}
+
 pub fn frame_ms(a: &Anim) -> u32 {
     let mut need = f32::MAX;
     for load in [a.cpu, a.gpu] { if load > 0.0 { need = need.min(1000.0 * FAN_STEP / (FAN_DEG_S * load)); } }
@@ -282,12 +297,13 @@ pub fn paint(hwnd: HWND, x: i32, y: i32, wd: i32, h: i32, f: &mut Fonts, list: &
             draw_icons(gr, h, f.dpi as f32 / 96.0, &icons, anim, fg);
         }
         f.canvas.icons = icons;
-        f.canvas.show(hwnd, Some(POINT { x, y }), None);
+        f.canvas.show(hwnd, Some(POINT { x, y }), None, f.alpha);
     }
 }
 
 /// An animation frame: put the text layer back under each icon, redraw the icons, and update only the strip they span.
 pub fn frame(hwnd: HWND, f: &mut Fonts, anim: &Anim, fg: (u8, u8, u8)) {
+    let alpha = f.alpha;
     let c = &mut f.canvas;
     if c.icons.is_empty() || f.text.1.len() != (c.w * c.h) as usize { return; }
     let (w, h) = (c.w, c.h);
@@ -301,7 +317,7 @@ pub fn frame(hwnd: HWND, f: &mut Fonts, anim: &Anim, fg: (u8, u8, u8)) {
     }
     let gr = c.graphics();
     draw_icons(gr, h, f.dpi as f32 / 96.0, &c.icons, anim, fg);
-    c.show(hwnd, None, Some(RECT { left: l, top: 0, right: r, bottom: h }));
+    c.show(hwnd, None, Some(RECT { left: l, top: 0, right: r, bottom: h }), alpha);
 }
 
 // Icons are drawn with GDI+ straight into the premultiplied pixels, on top of the text, so they're anti-aliased and keep their colours.

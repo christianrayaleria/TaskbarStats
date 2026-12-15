@@ -28,6 +28,9 @@ const ID_STARTUP: usize = 300;
 const ID_EXIT: usize = 400;
 const ID_UPDATE: usize = 500;
 const ID_STYLE: usize = 600; // + settings::TEXT / ICONS_AND_TEXT / ICONS
+const ID_MODE: usize = 700; // + 0 Classic / 1 OLED
+const HOVER_MS: u32 = 250; // OLED pointer check while settled; a few µs of work each
+const LINGER_MS: u64 = 1000; // OLED: stay shown this long after the pointer leaves the taskbar
 
 const SECTIONS: [(&str, &str); 7] = [
     ("Cpu", "CPU (temperature, usage)"), ("Gpu", "GPU (temperature, usage)"), ("Net", "Download / upload"), ("Ram", "RAM"),
@@ -53,6 +56,7 @@ struct Bar {
     loc_hook: HWINEVENTHOOK, fg_hook: HWINEVENTHOOK, hooked_tray: HWND,
     ticks: u64, startup: bool, displays: Vec<String>,
     style: u32, power_max: u32, anim: render::Anim, motion: bool, frame_ms: u32, last_frame: u64, frames: u64,
+    oled: bool, last_over: u64, last_fade: u64, fade_ms: u32,
 }
 
 thread_local! {
@@ -93,6 +97,7 @@ pub fn run() {
             loc_hook: null_mut(), fg_hook: null_mut(), hooked_tray: null_mut(),
             ticks: 0, startup: installer::is_installed_copy() && installer::start_with_windows(), displays: Vec::new(),
             style: settings::style(), power_max: settings::power_max(), anim: render::Anim { flicker: 1.0, ..Default::default() }, motion: true, frame_ms: 0, last_frame: 0, frames: 0,
+            oled: false, last_over: 0, last_fade: 0, fade_ms: 0,
         };
         bar.add_tool();
         bar.tray(NIM_ADD);
@@ -100,6 +105,7 @@ pub fn run() {
         // no fast timer: the taskbar tells us when it moves (auto-hide slide, resize, new monitor) and when focus changes
         bar.fg_hook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, null_mut(), Some(win_event), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         SetTimer(hwnd, 1, 1000, None);
+        bar.set_oled(settings::oled());
 
         // driver and GPU-library start-up take a while: open the sensors off the UI thread so the bar appears immediately
         let (c, g, m) = (settings::show("Cpu") || settings::show("Power"), settings::show("Gpu") || settings::show("Power"), settings::show("Ram"));
@@ -133,7 +139,7 @@ unsafe extern "system" fn win_event(_: HWINEVENTHOOK, ev: u32, hwnd: HWND, id_ob
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
-        WM_TIMER => { if wp == 2 { with(|b| b.frame()); } else { with(|b| b.tick()); } 0 }
+        WM_TIMER => { match wp { 2 => { with(|b| b.frame()); } 3 => { with(|b| b.hover()); } _ => { with(|b| b.tick()); } } 0 }
         WM_TRAY => {
             let m = (lp & 0xFFFF) as u32;
             if m == WM_RBUTTONUP || m == WM_CONTEXTMENU { menu(hwnd); }
@@ -200,6 +206,10 @@ fn menu(hwnd: HWND) {
         let v = (cmd - ID_STYLE) as u32;
         settings::set_style(v);
         with(|b| { b.style = v; b.tick(); });
+    } else if cmd == ID_MODE || cmd == ID_MODE + 1 {
+        let on = cmd == ID_MODE + 1;
+        settings::set_oled(on);
+        with(|b| b.set_oled(on));
     } else if cmd == ID_UPDATE {
         std::thread::spawn(update::check_by_hand);
     } else if cmd == ID_EXIT {
@@ -229,9 +239,13 @@ impl Bar {
         for (v, label) in [(settings::ICONS_AND_TEXT, "Icons and text"), (settings::ICONS, "Icons only"), (settings::TEXT, "Text only")] {
             AppendMenuW(style, MF_STRING | flag(self.style == v), ID_STYLE + v as usize, w(label).as_ptr());
         }
+        let mode = CreatePopupMenu();
+        AppendMenuW(mode, MF_STRING | flag(!self.oled), ID_MODE, w("Classic").as_ptr());
+        AppendMenuW(mode, MF_STRING | flag(self.oled), ID_MODE + 1, w("OLED (fade out until the pointer is on the taskbar)").as_ptr());
         let m = CreatePopupMenu();
         AppendMenuW(m, MF_POPUP, show as usize, w("Show").as_ptr());
         AppendMenuW(m, MF_POPUP, style as usize, w("Style").as_ptr());
+        AppendMenuW(m, MF_POPUP, mode as usize, w("Mode").as_ptr());
         AppendMenuW(m, MF_POPUP, display as usize, w("Display").as_ptr());
         let installed = installer::is_installed_copy();
         AppendMenuW(m, MF_STRING | flag(installed && self.startup) | if installed { 0 } else { MF_GRAYED }, ID_STARTUP, w("Start with Windows").as_ptr());
@@ -310,6 +324,7 @@ impl Bar {
     fn add(&mut self, prio: i32, two: Vec<String>, three: Option<Vec<String>>, skip3: bool) { self.cols.push(Col { prio, two, three, skip3 }); }
 
     fn tick(&mut self) {
+        if self.asleep() { return; }
         let show = settings::show;
         self.refresh_target();
         if let Some(s) = &mut self.sensors {
@@ -489,6 +504,58 @@ impl Bar {
         (Vec::new(), self.g(8), 2, 0)
     }
 
+    /// Faded out in OLED mode: nothing is read, drawn or animated until the pointer comes back to the taskbar.
+    fn asleep(&self) -> bool { self.oled && self.fonts.alpha == 0 }
+
+    fn set_oled(&mut self, on: bool) {
+        self.oled = on;
+        self.last_over = now_ms(); // start shown; the fade-out begins LINGER_MS after the pointer is off the taskbar
+        self.fade_ms = 0;
+        unsafe { if on { self.set_hover_timer(HOVER_MS); } else { KillTimer(self.hwnd, 3); SetTimer(self.hwnd, 1, 1000, None); } }
+        if !on && self.fonts.alpha != 255 { render::set_alpha(self.hwnd, &mut self.fonts, 255); self.tick(); }
+    }
+
+    fn set_hover_timer(&mut self, ms: u32) {
+        if ms != self.fade_ms { unsafe { SetTimer(self.hwnd, 3, ms, None); } self.fade_ms = ms; }
+    }
+
+    /// OLED: one pointer check (timer 3). Fades toward shown while the pointer is on the taskbar or left it under LINGER_MS ago.
+    fn hover(&mut self) {
+        if !self.oled { return; }
+        let now = now_ms();
+        let mut over = false;
+        unsafe {
+            let mut p: POINT = std::mem::zeroed();
+            let mut tb: RECT = std::mem::zeroed();
+            if !self.target_bar.is_null() && GetCursorPos(&mut p) != 0 && GetWindowRect(self.target_bar, &mut tb) != 0 {
+                over = p.x >= tb.left && p.x < tb.right && p.y >= tb.top && p.y < tb.bottom;
+            }
+        }
+        if over { self.last_over = now; }
+        let want = if now.saturating_sub(self.last_over) < LINGER_MS { 255 } else { 0 };
+        let a = self.fonts.alpha;
+        if a == want { self.set_hover_timer(HOVER_MS); return; }
+        if a == 0 { // waking: fresh numbers first, then fade in
+            unsafe { SetTimer(self.hwnd, 1, 1000, None); }
+            self.last_fade = now;
+            self.fonts.alpha = 1;
+            self.tick();
+            self.set_hover_timer(16);
+            return;
+        }
+        // the first step of a fade counts one frame, not the time since the last 250 ms check (that would be a full fade at once)
+        let dt = if self.fade_ms == 16 { now.saturating_sub(self.last_fade).max(1) } else { 16 };
+        let next = render::fade_step(a, want, dt);
+        self.last_fade = now;
+        render::set_alpha(self.hwnd, &mut self.fonts, next);
+        if next == 0 { // fell asleep: stop the 1 s readings, the animation and the FPS trace
+            unsafe { KillTimer(self.hwnd, 1); }
+            self.set_animating(false);
+            self.fps.set_paused(true);
+            self.set_hover_timer(HOVER_MS);
+        } else if next == want { self.set_hover_timer(HOVER_MS); } else { self.set_hover_timer(16); }
+    }
+
     fn hide(&mut self) {
         if self.visible { unsafe { ShowWindow(self.hwnd, SW_HIDE); } self.visible = false; }
         self.set_animating(false);
@@ -522,7 +589,7 @@ impl Bar {
 
     /// One animation frame: move the fans and arrows, flicker the bolt, redraw (the text layer is reused).
     fn frame(&mut self) {
-        if !self.visible || self.frame_ms == 0 { return; }
+        if !self.visible || self.frame_ms == 0 || self.asleep() { return; }
         let now = now_ms();
         let dt = (now.saturating_sub(self.last_frame)).min(200) as f32 / 1000.0;
         self.last_frame = now;
@@ -544,8 +611,9 @@ impl Bar {
             // an auto-hide taskbar parks itself almost fully below its screen
             let taskbar_hidden = tb.top >= self.target_bounds.bottom - 4;
             let fullscreen = foreground_fullscreen_on(&self.target_bounds);
-            self.fps.set_paused(taskbar_hidden || fullscreen); // nobody can see the numbers then, so the trace stops delivering events
+            self.fps.set_paused(taskbar_hidden || fullscreen || self.asleep()); // nobody can see the numbers then, so the trace stops delivering events
             if taskbar_hidden || fullscreen || self.cols.is_empty() { self.hide(); return; }
+            if self.asleep() { return; } // invisible: a taskbar move is picked up on waking
             if self.layout_stale || self.layout_for != bar { self.request_scan(bar); }
 
             // free space = between the taskbar's last button and its tray (read via UI Automation); otherwise just left of the tray

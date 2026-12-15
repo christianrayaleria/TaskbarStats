@@ -49,3 +49,7 @@ pub fn set_style(v: u32) { reg_set_dword(HKCU, KEY, "Style", v); }
 pub const POWER_FLOOR: u32 = 375;
 pub fn power_max() -> u32 { reg_dword(HKCU, KEY, "PowerMax").unwrap_or(0).max(POWER_FLOOR) }
 pub fn set_power_max(w: u32) { reg_set_dword(HKCU, KEY, "PowerMax", w); }
+
+/// OLED mode: the stats fade out while the pointer is away from the taskbar. Off (Classic) by default.
+pub fn oled() -> bool { reg_dword(HKCU, KEY, "Oled") == Some(1) }
+pub fn set_oled(on: bool) { reg_set_dword(HKCU, KEY, "Oled", on as u32); }
