@@ -1,4 +1,7 @@
 // Average FPS and 1% low of the foreground app, from the DXGI "Present" events Windows already emits (the source PresentMon uses).
+// Vulkan, OpenGL and DirectX 9 don't use DXGI: for those, the graphics kernel's Present_Info event (one per frame from any API) is
+// counted instead. The kernel provider can't take the process filter, so it is filtered to that one event id (~130 events/s on a
+// normal desktop) and other apps' frames are dropped here.
 // No trace session exists unless FPS is switched on; the provider is filtered to the foreground process, and switched off while the
 // bar is hidden. Struct offsets are the x64 SDK layout (checked against the headers).
 use crate::win::w;
@@ -11,6 +14,10 @@ use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerf
 use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, GetForegroundWindow, GetWindowThreadProcessId};
 
 const DXGI: GUID = GUID::from_u128(0xCA11C036_0102_4A2D_A6AD_F03CFED5D3C9);
+const DXGKRNL: GUID = GUID::from_u128(0x802EC45A_1E99_4B83_9920_87C98277BA9D);
+const DXGKRNL_GUID_BYTES: [u8; 16] = [0x5A, 0xC4, 0x2E, 0x80, 0x99, 0x1E, 0x83, 0x4B, 0x99, 0x20, 0x87, 0xC9, 0x82, 0x77, 0xBA, 0x9D];
+const KERNEL_PRESENT: u16 = 184; // Microsoft-Windows-DxgKrnl Present_Info
+const KEYWORD_PRESENT: u64 = 0x800_0000;
 const SESSION: &str = "TaskbarStatsFps";
 const PRESENT_START: u16 = 42;
 const WINDOW_SECONDS: f64 = 10.0;
@@ -33,17 +40,20 @@ extern "system" {
 }
 
 struct Ring { ts: [i64; RING], head: usize, filled: usize }
-static FRAMES: Mutex<Ring> = Mutex::new(Ring { ts: [0; RING], head: 0, filled: 0 });
+// [0] = DXGI frames, [1] = kernel frames (any API)
+static FRAMES: [Mutex<Ring>; 2] = [Mutex::new(Ring { ts: [0; RING], head: 0, filled: 0 }), Mutex::new(Ring { ts: [0; RING], head: 0, filled: 0 })];
 static TARGET: AtomicU32 = AtomicU32::new(0);
 
-fn clear() { if let Ok(mut r) = FRAMES.lock() { r.head = 0; r.filled = 0; } }
+fn clear() { for f in &FRAMES { if let Ok(mut r) = f.lock() { r.head = 0; r.filled = 0; } } }
 
 unsafe extern "system" fn on_record(rec: *const u8) {
     let id = (rec.add(40) as *const u16).read_unaligned();
     let pid = (rec.add(12) as *const u32).read_unaligned();
-    if id != PRESENT_START || pid != TARGET.load(Ordering::Relaxed) { return; }
+    if pid != TARGET.load(Ordering::Relaxed) { return; }
+    let kernel = std::slice::from_raw_parts(rec.add(24), 16) == DXGKRNL_GUID_BYTES;
+    if id != if kernel { KERNEL_PRESENT } else { PRESENT_START } { return; }
     let ts = (rec.add(16) as *const i64).read_unaligned();
-    if let Ok(mut r) = FRAMES.lock() {
+    if let Ok(mut r) = FRAMES[kernel as usize].lock() {
         let h = r.head;
         r.ts[h] = ts;
         r.head = (h + 1) & (RING - 1);
@@ -75,6 +85,8 @@ impl Fps {
     pub fn running(&self) -> bool { self.session != 0 }
 
     pub fn start(&mut self) {
+        // the session can be stopped from outside (another tool with the same name, logman): its reader thread then ends, so start over
+        if self.running() && self.thread.as_ref().is_some_and(|t| t.is_finished()) { self.stop(); }
         if self.running() || self.failed { return; }
         unsafe {
             let mut p = props();
@@ -144,6 +156,7 @@ impl Fps {
         unsafe {
             if target == 0 || self.paused {
                 EnableTraceEx2(self.session, &DXGI, 0, 4, 0, 0, 0, &p); // EVENT_CONTROL_CODE_DISABLE_PROVIDER
+                EnableTraceEx2(self.session, &DXGKRNL, 0, 4, 0, 0, 0, &p);
                 return;
             }
             let pid = target;
@@ -151,14 +164,21 @@ impl Fps {
             p.filter = &desc;
             p.filter_count = 1;
             EnableTraceEx2(self.session, &DXGI, 1, 4, 0, 0, 0, &p); // ENABLE_PROVIDER (re-enabling replaces the filter)
+            let ids: [u16; 3] = [1, 1, KERNEL_PRESENT]; // EVENT_FILTER_EVENT_ID: FilterIn = true, Count = 1, then the ids
+            let kdesc = FilterDesc { ptr: ids.as_ptr() as u64, size: 6, kind: 0x8000_0200 }; // EVENT_FILTER_TYPE_EVENT_ID
+            p.filter = &kdesc;
+            EnableTraceEx2(self.session, &DXGKRNL, 1, 4, KEYWORD_PRESENT, 0, 0, &p);
         }
     }
 
     /// (average fps, 1% low fps) over the last 10 s of frames, or None when nothing is being presented.
-    pub fn read(&self) -> Option<(i32, i32)> {
+    /// DXGI frames when the game sends them (DirectX 10-12, most precise), otherwise the kernel's (Vulkan, OpenGL, DirectX 9).
+    pub fn read(&self) -> Option<(i32, i32)> { self.read_from(0).or_else(|| self.read_from(1)) }
+
+    pub fn read_from(&self, ring: usize) -> Option<(i32, i32)> {
         if !self.running() { return None; }
         let copy: Vec<i64> = {
-            let r = FRAMES.lock().ok()?;
+            let r = FRAMES[ring].lock().ok()?;
             if r.filled < 10 { return None; }
             let start = (r.head + RING - r.filled) & (RING - 1);
             (0..r.filled).map(|i| r.ts[(start + i) & (RING - 1)]).collect()

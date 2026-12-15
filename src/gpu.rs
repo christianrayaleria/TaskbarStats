@@ -40,13 +40,15 @@ type AdapterInfoGet = unsafe extern "system" fn(*mut c_void, *mut u8, i32) -> i3
 type PmLogGet = unsafe extern "system" fn(*mut c_void, i32, *mut PmLog) -> i32;
 type GcnInfoGet = unsafe extern "system" fn(*mut c_void, i32, *mut [i32; 5]) -> i32;
 type MemInfoGet = unsafe extern "system" fn(*mut c_void, i32, *mut [u8; 272]) -> i32;
+type VramUsedGet = unsafe extern "system" fn(*mut c_void, i32, *mut i32) -> i32; // MB
+const GB: f32 = 1024.0 * 1024.0 * 1024.0;
 
 #[repr(C)]
 pub struct PmLog { size: i32, sensors: [[i32; 2]; 256] } // [supported, value]
 
 unsafe extern "system" fn adl_alloc(size: i32) -> *mut c_void { HeapAlloc(GetProcessHeap(), 0, size.max(0) as usize) }
 
-pub struct Adl { ctx: *mut c_void, query: PmLogGet, adapter: i32, board_power: bool }
+pub struct Adl { ctx: *mut c_void, query: PmLogGet, adapter: i32, board_power: bool, vram_used: Option<VramUsedGet>, vram_total: f32 }
 
 impl Adl {
     fn open() -> Option<Adl> {
@@ -60,6 +62,8 @@ impl Adl {
             let query: PmLogGet = proc(lib, "ADL2_New_QueryPMLogData_Get")?;
             let gcn: Option<GcnInfoGet> = proc(lib, "ADL2_GcnAsicInfo_Get");
             let mem: Option<MemInfoGet> = proc(lib, "ADL2_Adapter_MemoryInfo_Get");
+            // not ADL2_Adapter_VRAMUsage_Get: it returns nonsense (423692 on an RX 7800 XT)
+            let vram_used: Option<VramUsedGet> = proc(lib, "ADL2_Adapter_DedicatedVRAMUsage_Get");
 
             let mut ctx = std::ptr::null_mut();
             if create(adl_alloc, 1, &mut ctx) != 0 { return None; }
@@ -82,13 +86,13 @@ impl Adl {
                 let vram = mem.map(|f| { let mut m = [0u8; 272]; if f(ctx, index, &mut m) == 0 { i64::from_le_bytes(m[..8].try_into().unwrap()) } else { 0 } }).unwrap_or(0);
                 if best.map_or(true, |(_, v)| vram > v) { best = Some((index, vram)); }
             }
-            let (adapter, _) = best?;
+            let (adapter, vram) = best?;
             let mut g = [0i32; 5];
             let family = gcn.map(|f| if f(ctx, adapter, &mut g) == 0 { g[3] } else { 0 }).unwrap_or(0);
             let mut log: PmLog = std::mem::zeroed();
             query(ctx, adapter, &mut log);
             let board_power = family >= FAMILY_NV3 || log.sensors[PMLOG_ASIC_POWER][0] == 0;
-            Some(Adl { ctx, query, adapter, board_power })
+            Some(Adl { ctx, query, adapter, board_power, vram_used, vram_total: vram as f32 / GB })
         }
     }
 
@@ -99,6 +103,10 @@ impl Adl {
         r.gpu_temp = get(PMLOG_TEMPERATURE_EDGE).filter(|v| *v != 0.0);
         r.gpu_load = get(PMLOG_INFO_ACTIVITY_GFX);
         r.gpu_power = get(if self.board_power { PMLOG_BOARD_POWER } else { PMLOG_ASIC_POWER }).filter(|v| *v != 0.0);
+        let mut mb = 0;
+        if let Some(f) = self.vram_used.filter(|_| self.vram_total > 0.0) {
+            if unsafe { f(self.ctx, self.adapter, &mut mb) } == 0 { r.vram_used = Some(mb as f32 / 1024.0); r.vram_total = Some(self.vram_total); }
+        }
     }
 }
 
@@ -109,8 +117,9 @@ type NvHandle = unsafe extern "C" fn(u32, *mut *mut c_void) -> i32;
 type NvTemp = unsafe extern "C" fn(*mut c_void, u32, *mut u32) -> i32;
 type NvUtil = unsafe extern "C" fn(*mut c_void, *mut [u32; 2]) -> i32;
 type NvPower = unsafe extern "C" fn(*mut c_void, *mut u32) -> i32;
+type NvMem = unsafe extern "C" fn(*mut c_void, *mut [u64; 3]) -> i32; // total, free, used (bytes)
 
-pub struct Nvml { dev: *mut c_void, temp: NvTemp, util: NvUtil, power: Option<NvPower> }
+pub struct Nvml { dev: *mut c_void, temp: NvTemp, util: NvUtil, power: Option<NvPower>, mem: Option<NvMem> }
 
 impl Nvml {
     fn open() -> Option<Nvml> {
@@ -126,7 +135,7 @@ impl Nvml {
             if count(&mut n) != 0 || n == 0 { return None; }
             let mut dev = std::ptr::null_mut();
             if handle(0, &mut dev) != 0 { return None; }
-            Some(Nvml { dev, temp: proc(lib, "nvmlDeviceGetTemperature")?, util: proc(lib, "nvmlDeviceGetUtilizationRates")?, power: proc(lib, "nvmlDeviceGetPowerUsage") })
+            Some(Nvml { dev, temp: proc(lib, "nvmlDeviceGetTemperature")?, util: proc(lib, "nvmlDeviceGetUtilizationRates")?, power: proc(lib, "nvmlDeviceGetPowerUsage"), mem: proc(lib, "nvmlDeviceGetMemoryInfo") })
         }
     }
 
@@ -138,11 +147,14 @@ impl Nvml {
             r.gpu_load = ((self.util)(self.dev, &mut u) == 0).then_some(u[0] as f32);
             let mut mw = 0u32;
             r.gpu_power = self.power.and_then(|f| (f(self.dev, &mut mw) == 0 && mw != 0).then_some(mw as f32 / 1000.0));
+            let mut m = [0u64; 3];
+            if self.mem.is_some_and(|f| f(self.dev, &mut m) == 0 && m[0] > 0) { r.vram_used = Some(m[2] as f32 / GB); r.vram_total = Some(m[0] as f32 / GB); }
         }
     }
 }
 
 // ---------------------------------------------------------------- any GPU: Windows performance counters (load only)
+// shortcut: no VRAM here (the counter has usage but no total); add the adapter's DXGI memory size if Intel users ask for it
 use windows_sys::Win32::System::Performance::*;
 
 pub struct Counters { query: isize, counter: isize }

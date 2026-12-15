@@ -12,6 +12,7 @@ pub struct Readings {
     pub cpu_temp: Option<f32>, pub cpu_load: Option<f32>, pub cpu_power: Option<f32>,
     pub gpu_temp: Option<f32>, pub gpu_load: Option<f32>, pub gpu_power: Option<f32>,
     pub ram_load: Option<f32>, pub ram_used: Option<f32>, pub ram_avail: Option<f32>,
+    pub vram_used: Option<f32>, pub vram_total: Option<f32>, // GB
 }
 
 // AMD family 17h+ (Zen and later)
@@ -145,7 +146,7 @@ impl Sensors {
         }
         self.mem_on = mem;
         if !cpu { self.readings.cpu_temp = None; self.readings.cpu_load = None; self.readings.cpu_power = None; }
-        if !gpu { self.readings.gpu_temp = None; self.readings.gpu_load = None; self.readings.gpu_power = None; }
+        if !gpu { self.readings.gpu_temp = None; self.readings.gpu_load = None; self.readings.gpu_power = None; self.readings.vram_used = None; self.readings.vram_total = None; }
         if !mem { self.readings.ram_load = None; self.readings.ram_used = None; self.readings.ram_avail = None; }
     }
 

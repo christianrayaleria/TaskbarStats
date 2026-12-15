@@ -20,7 +20,7 @@ pub struct Fonts {
 }
 
 /// The bar's pixels, kept between paints so an animation frame only redraws the icons: no new bitmaps, DCs or GDI+ objects.
-struct Canvas { w: i32, h: i32, dc: HDC, bmp: HBITMAP, old: HGDIOBJ, bits: *mut u32, gpb: *mut gp::GpBitmap, gpg: *mut gp::GpGraphics, icons: Vec<(String, f32, f32)> }
+struct Canvas { w: i32, h: i32, dc: HDC, bmp: HBITMAP, old: HGDIOBJ, bits: *mut u32, gpb: *mut gp::GpBitmap, gpg: *mut gp::GpGraphics, icons: Vec<(String, f32, f32, f32)> } // icon kind, x, width, centre y
 
 impl Canvas {
     fn empty() -> Canvas { Canvas { w: 0, h: 0, dc: null_mut(), bmp: null_mut(), old: null_mut(), bits: null_mut(), gpb: null_mut(), gpg: null_mut(), icons: Vec::new() } }
@@ -152,7 +152,7 @@ pub const ICON: char = '\u{1}';
 /// What the icons show, and where each animation is. Levels are 0..1.
 #[derive(Default, Clone, Copy)]
 pub struct Anim {
-    pub cpu: f32, pub gpu: f32, pub ram: f32, pub down: f32, pub up: f32, pub power: f32,
+    pub cpu: f32, pub gpu: f32, pub ram: f32, pub vram: f32, pub fps: f32 /* average, 0 = none */, pub down: f32, pub up: f32, pub power: f32,
     pub cpu_angle: f32, pub gpu_angle: f32, pub down_pos: f32, pub up_pos: f32, pub flicker: f32,
     pub liquid: bool, pub ripple: f32, // device battery icons on screen, and their liquid's ripple phase
 }
@@ -210,7 +210,7 @@ fn icon_of(c: &[String]) -> Option<&str> { c.first().and_then(|s| s.strip_prefix
 /// Icon width in design pixels (96 dpi); every icon is 20 high. Device batteries are drawn on a 22-unit grid scaled to 20.
 fn icon_w(kind: &str) -> f32 {
     match kind {
-        "cpu" => 20.0, "gpu" => 32.0, "ram" => 26.0, "power" => 12.0, "net" => 16.0,
+        "cpu" => 20.0, "gpu" => 32.0, "ram" | "vram" => 26.0, "fps" => 22.0, "lock:0" | "lock:1" => 14.0, "power" => 12.0, "net" => 16.0,
         _ => (match battery_of(kind).0 { "Mouse" => 14.0, "Keyboard" => 28.0, _ => 22.0 }) * 20.0 / 22.0,
     }
 }
@@ -222,6 +222,14 @@ fn battery_of(kind: &str) -> (&str, i32) {
 }
 
 /// Liquid colour for a battery level: green 100-50, light green 49-21, yellow 20-10, red 9-0.
+/// Speedometer: full at 300 FPS; green from 60, yellow from 30, red below.
+pub const FPS_FULL: f32 = 300.0;
+pub fn fps_level(avg: f32) -> f32 { (avg / FPS_FULL).clamp(0.0, 1.0) }
+pub fn fps_color(avg: f32, green: u32, amber: u32) -> u32 { if avg >= 60.0 { green } else if avg >= 30.0 { amber } else { 0xFFE2_4B4A } }
+
+/// VRAM chip colour: green, yellow from 75%, red from 90%.
+pub fn vram_color(level: f32, green: u32, amber: u32) -> u32 { if level >= 0.9 { 0xFFE2_4B4A } else if level >= 0.75 { amber } else { green } }
+
 pub fn battery_color(pct: i32) -> u32 { match pct { 50.. => 0xFF63_9922, 21..=49 => 0xFF97_C459, 10..=20 => 0xFFEF_9F27, _ => 0xFFE2_4B4A } }
 
 impl Fonts {
@@ -263,7 +271,7 @@ pub fn paint(hwnd: HWND, x: i32, y: i32, wd: i32, h: i32, f: &mut Fonts, list: &
             let (icon, lines) = match icon_of(c) { Some(k) => (Some(k), &c[1..]), None => (None, &c[..]) };
             if let Some(k) = icon {
                 let iw = f.px(icon_w(k));
-                icons.push((k.to_string(), cx as f32, iw as f32));
+                icons.push((k.to_string(), cx as f32, iw as f32, h as f32 / 2.0));
                 cx += iw;
                 if lines.is_empty() { cx += gap; continue; }
                 cx += f.px(5.0);
@@ -294,11 +302,71 @@ pub fn paint(hwnd: HWND, x: i32, y: i32, wd: i32, h: i32, f: &mut Fonts, list: &
             f.text.1.clear();
             f.text.1.extend_from_slice(px);
             let gr = f.canvas.graphics();
-            draw_icons(gr, h, f.dpi as f32 / 96.0, &icons, anim, fg);
+            draw_icons(gr, f.dpi as f32 / 96.0, &icons, anim, fg);
         }
         f.canvas.icons = icons;
         f.canvas.show(hwnd, Some(POINT { x, y }), None, f.alpha);
     }
+}
+
+/// The gaming overlay: cells (icon + one or two lines) in rows on a dark rounded pill, with the padlock at the end of the first row.
+/// Grid columns line up across rows. Returns the size and the padlock's x range (for clicks).
+pub fn paint_pill(hwnd: HWND, x: i32, y: i32, f: &mut Fonts, rows: &[Vec<Vec<String>>], locked: bool, anim: &Anim) -> (i32, i32, i32) {
+    let s = f.dpi as f32 / 96.0;
+    let px = |v: f32| (v * s).round() as i32;
+    let (pad_x, pad_y, gap, row_gap) = (px(14.0), px(7.0), px(14.0), px(6.0));
+    let two = rows.iter().flatten().any(|c| c.len() > 2 && !c[0].starts_with(&format!("{ICON}bat:")));
+    let row_h = if two { 2 * f.lh } else { f.lh.max(px(20.0)) };
+    let cell_w = |f: &mut Fonts, c: &Vec<String>| px(icon_w(icon_of(c).unwrap_or(""))) + px(5.0) + c[1..].iter().map(|t| f.width(t, 0)).max().unwrap_or(0);
+    let ncol = rows.iter().map(|r| r.len()).max().unwrap_or(0);
+    let mut col_w = vec![0; ncol];
+    for r in rows { for (j, c) in r.iter().enumerate() { col_w[j] = col_w[j].max(cell_w(f, c)); } }
+    let lock_w = px(14.0);
+    let content_w: i32 = col_w.iter().sum::<i32>() + gap * (ncol.max(1) as i32 - 1);
+    let (w, h) = (2 * pad_x + content_w + gap + lock_w, 2 * pad_y + rows.len() as i32 * row_h + (rows.len() as i32 - 1).max(0) * row_gap);
+    f.canvas.ensure(w, h);
+    let mem = f.canvas.dc;
+    let mut icons = Vec::new();
+    unsafe {
+        f.canvas.px().fill(0);
+        SelectObject(mem, f.font);
+        for (i, r) in rows.iter().enumerate() {
+            let top = pad_y + i as i32 * (row_h + row_gap);
+            let mut cx = pad_x;
+            for (j, c) in r.iter().enumerate() {
+                let iw = px(icon_w(icon_of(c).unwrap_or("")));
+                icons.push((c[0][1..].to_string(), cx as f32, iw as f32, (top + row_h / 2) as f32));
+                let lines = &c[1..];
+                for (k, t) in lines.iter().enumerate() {
+                    let ty = if lines.len() == 1 { top + (row_h - f.lh) / 2 } else { top + k as i32 * f.lh };
+                    let u: Vec<u16> = t.encode_utf16().collect();
+                    TextOutW(mem, cx + iw + px(5.0), ty, u.as_ptr(), u.len() as i32);
+                }
+                cx += col_w[j] + gap;
+            }
+        }
+        icons.push((format!("lock:{}", locked as u8), (w - pad_x - lock_w) as f32, lock_w as f32, (pad_y + row_h / 2) as f32));
+        // text coverage -> white, then the pill (rgba 18,18,22 at 75%) underneath, with anti-aliased rounded ends
+        let rad = (h as f32 / 2.0).min(18.0 * s);
+        let (wf, hf) = (w as f32, h as f32);
+        let bg = (0xBF_u32, 18u32, 18u32, 22u32);
+        for (i, p) in f.canvas.px().iter_mut().enumerate() {
+            let (xx, yy) = ((i as i32 % w) as f32 + 0.5, (i as i32 / w) as f32 + 0.5);
+            let (dx, dy) = ((rad - xx).max(xx - (wf - rad)).max(0.0), (rad - yy).max(yy - (hf - rad)).max(0.0));
+            let cover = (rad + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0);
+            let a = (*p & 0xFF).max((*p >> 8) & 0xFF).max((*p >> 16) & 0xFF);
+            let ba = (bg.0 as f32 * cover) as u32 * (255 - a) / 255;
+            let ch = |c: u32| a + c * ba / 255;
+            *p = ((a + ba) << 24) | (ch(bg.1) << 16) | (ch(bg.2) << 8) | ch(bg.3);
+        }
+        f.text.1.clear();
+        f.text.1.extend_from_slice(f.canvas.px());
+        let gr = f.canvas.graphics();
+        draw_icons(gr, s, &icons, anim, (255, 255, 255));
+        f.canvas.icons = icons;
+        f.canvas.show(hwnd, Some(POINT { x, y }), None, 255);
+    }
+    (w, h, w - pad_x - lock_w - px(4.0))
 }
 
 /// An animation frame: put the text layer back under each icon, redraw the icons, and update only the strip they span.
@@ -308,7 +376,7 @@ pub fn frame(hwnd: HWND, f: &mut Fonts, anim: &Anim, fg: (u8, u8, u8)) {
     if c.icons.is_empty() || f.text.1.len() != (c.w * c.h) as usize { return; }
     let (w, h) = (c.w, c.h);
     let (mut l, mut r) = (w, 0);
-    for (_, x, iw) in &c.icons {
+    for (_, x, iw, _) in &c.icons {
         // 2 px margin: anti-aliased edges reach just past the icon, and redrawing them over themselves would thicken them
         let (x0, x1) = ((*x as i32 - 2).max(0), ((*x + *iw).ceil() as i32 + 2).min(w));
         let px = unsafe { std::slice::from_raw_parts_mut(c.bits, (w * h) as usize) };
@@ -316,7 +384,7 @@ pub fn frame(hwnd: HWND, f: &mut Fonts, anim: &Anim, fg: (u8, u8, u8)) {
         l = l.min(x0); r = r.max(x1);
     }
     let gr = c.graphics();
-    draw_icons(gr, h, f.dpi as f32 / 96.0, &c.icons, anim, fg);
+    draw_icons(gr, f.dpi as f32 / 96.0, &c.icons, anim, fg);
     c.show(hwnd, None, Some(RECT { left: l, top: 0, right: r, bottom: h }), alpha);
 }
 
@@ -346,6 +414,17 @@ impl G {
     }
     fn dot(&self, argb: u32, cx: f32, cy: f32, r: f32) {
         unsafe { let mut b = null_mut(); gp::GdipCreateSolidFill(argb, &mut b); gp::GdipFillEllipse(self.0, b as _, cx - r, cy - r, 2.0 * r, 2.0 * r); gp::GdipDeleteBrush(b as _); }
+    }
+    /// Arc or line with round ends: arc = Some((start, sweep)) in degrees clockwise from 3 o'clock, around the box x, y, w, h.
+    fn stroke(&self, argb: u32, width: f32, arc: Option<(f32, f32)>, x: f32, y: f32, w: f32, h: f32) {
+        unsafe {
+            let mut p = null_mut();
+            gp::GdipCreatePen1(argb, width, gp::UnitPixel, &mut p);
+            gp::GdipSetPenStartCap(p, gp::LineCapRound);
+            gp::GdipSetPenEndCap(p, gp::LineCapRound);
+            match arc { Some((a, sw)) => { gp::GdipDrawArc(self.0, p, x, y, w, h, a, sw); } None => { gp::GdipDrawLine(self.0, p, x, y, w, h); } }
+            gp::GdipDeletePen(p);
+        }
     }
     fn outline(&self, argb: u32, width: f32, ellipse: bool, x: f32, y: f32, w: f32, h: f32) {
         unsafe {
@@ -424,7 +503,7 @@ fn fan(g: &G, line: u32, solid: u32, cx: f32, cy: f32, r: f32, deg: f32) {
     g.dot(solid, cx, cy, r * 0.2);
 }
 
-fn draw_icons(gr: *mut gp::GpGraphics, h: i32, s: f32, icons: &[(String, f32, f32)], a: &Anim, fg: (u8, u8, u8)) {
+fn draw_icons(gr: *mut gp::GpGraphics, s: f32, icons: &[(String, f32, f32, f32)], a: &Anim, fg: (u8, u8, u8)) {
     if gr.is_null() { return; }
     let dark = fg.0 > 128; // white text = dark taskbar
     let solid = 0xFF00_0000 | (fg.0 as u32) << 16 | (fg.1 as u32) << 8 | fg.2 as u32;
@@ -434,10 +513,17 @@ fn draw_icons(gr: *mut gp::GpGraphics, h: i32, s: f32, icons: &[(String, f32, f3
     unsafe {
         let g = G(gr);
         let ih = 20.0 * s;
-        let top = ((h as f32 - ih) / 2.0).round();
-        for (kind, x, w) in icons {
-            let (x, w) = (*x, *w);
+        for (kind, x, w, cy) in icons {
+            let (x, w, top) = (*x, *w, (*cy - ih / 2.0).round());
             match kind.as_str() {
+                "lock:1" | "lock:0" => { // overlay padlock: white and shut when locked, green and open when it can be dragged
+                    let (col, shut) = if kind == "lock:1" { (solid, true) } else { (green, false) };
+                    g.rect(col, x + 1.5 * s, top + 9.0 * s, 11.0 * s, 8.0 * s);
+                    let (ax, aw) = (x + 3.5 * s, 7.0 * s);
+                    g.stroke(col, 1.6 * s, Some((180.0, if shut { 180.0 } else { 140.0 })), ax, top + 4.0 * s, aw, 8.0 * s);
+                    g.stroke(col, 1.6 * s, None, ax, top + 8.0 * s, ax, top + 9.5 * s);
+                    if shut { g.stroke(col, 1.6 * s, None, ax + aw, top + 8.0 * s, ax + aw, top + 9.5 * s); }
+                }
                 "cpu" => {
                     g.outline(line, s, false, x + 0.5 * s, top + 0.5 * s, w - s, ih - s);
                     fan(&g, line, solid, x + w / 2.0, top + ih / 2.0, 7.5 * s, a.cpu_angle);
@@ -458,6 +544,24 @@ fn draw_icons(gr: *mut gp::GpGraphics, h: i32, s: f32, icons: &[(String, f32, f3
                         let px = x + (2.5 + i as f32 * 3.6 + if i >= 3 { 1.2 } else { 0.0 }) * s;
                         g.rect((amber & 0x00FF_FFFF) | 0xC000_0000, px, bt + bh + 1.5 * s, 2.0 * s, 3.0 * s);
                     }
+                }
+                "fps" => { // speedometer: the arc fills and the needle turns with the average FPS
+                    let (cx, cy, r) = (x + w / 2.0, top + 15.0 * s, 9.0 * s);
+                    let lvl = fps_level(a.fps);
+                    g.stroke(faint, 2.2 * s, Some((180.0, 180.0)), cx - r, cy - r, 2.0 * r, 2.0 * r);
+                    if lvl > 0.0 { g.stroke(fps_color(a.fps, green, amber), 2.2 * s, Some((180.0, 180.0 * lvl)), cx - r, cy - r, 2.0 * r, 2.0 * r); }
+                    let ang = (180.0 + 180.0 * lvl).to_radians();
+                    g.stroke(solid, 1.6 * s, None, cx, cy, cx + 0.72 * r * ang.cos(), cy + 0.72 * r * ang.sin());
+                    g.dot(solid, cx, cy, 1.8 * s);
+                }
+                "vram" => { // a graphics card with 6 memory chips along its top edge that light up with usage
+                    let (ct, ch) = (top + 7.0 * s, 10.0 * s);
+                    g.outline(line, s, false, x + 0.5 * s, ct, w - s, ch);
+                    g.outline(line, s, false, x + w / 2.0 - 4.5 * s, ct + 2.5 * s, 9.0 * s, 5.0 * s); // the GPU core
+                    g.rect((amber & 0x00FF_FFFF) | 0xC000_0000, x + 3.0 * s, ct + ch + 1.0 * s, 10.0 * s, 2.0 * s);
+                    let lit = (a.vram * 6.0).floor() as i32; // 6 chips, each ≈ 17% of the card's memory
+                    let col = vram_color(a.vram, green, amber);
+                    for i in 0..6 { g.rect(if i < lit { col } else { faint }, x + (1.5 + i as f32 * 4.0) * s, top + 1.0 * s, 3.0 * s, 4.5 * s); }
                 }
                 "power" => {
                     let alpha = ((0.25 + 0.75 * a.power * a.flicker) * 255.0).round() as u32;

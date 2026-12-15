@@ -16,6 +16,7 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows_sys::Win32::UI::Controls::*;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, SetCapture, ReleaseCapture, MOD_CONTROL, MOD_SHIFT, MOD_NOREPEAT};
 use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -29,11 +30,12 @@ const ID_EXIT: usize = 400;
 const ID_UPDATE: usize = 500;
 const ID_STYLE: usize = 600; // + settings::TEXT / ICONS_AND_TEXT / ICONS
 const ID_MODE: usize = 700; // + 0 Classic / 1 OLED
+const ID_ORDER: usize = 800; // + 2 × position (+1 = move right); ID_ORDER + 99 = reset
 const HOVER_MS: u32 = 250; // OLED pointer check while settled; a few µs of work each
 const LINGER_MS: u64 = 1000; // OLED: stay shown this long after the pointer leaves the taskbar
 
-const SECTIONS: [(&str, &str); 7] = [
-    ("Cpu", "CPU (temperature, usage)"), ("Gpu", "GPU (temperature, usage)"), ("Net", "Download / upload"), ("Ram", "RAM"),
+const SECTIONS: [(&str, &str); 8] = [
+    ("Cpu", "CPU (temperature, usage)"), ("Gpu", "GPU (temperature, usage)"), ("Net", "Download / upload"), ("Ram", "RAM"), ("Vram", "VRAM (graphics memory)"),
     ("Fps", "FPS (average, 1% low)"), ("Power", "Power (CPU / GPU watts)"), ("Batteries", "Device batteries (mouse, keyboard, ...)"),
 ];
 
@@ -57,6 +59,9 @@ struct Bar {
     ticks: u64, startup: bool, displays: Vec<String>,
     style: u32, power_max: u32, anim: render::Anim, motion: bool, frame_ms: u32, last_frame: u64, frames: u64,
     oled: bool, last_over: u64, last_fade: u64, fade_ms: u32,
+    // gaming overlay: a second window shown instead of the bar while the app in front draws frames
+    ov_hwnd: HWND, ov_fonts: Fonts, ov_on: bool, ov_layout: u32, ov_locked: bool, gaming: bool, ov_cols: Vec<Vec<String>>,
+    ov_shown: bool, ov_pos: Option<(i32, i32)>, ov_drag: Option<(i32, i32)>, ov_lock_x: i32,
 }
 
 thread_local! {
@@ -82,6 +87,13 @@ pub fn run() {
         let hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST, cls.as_ptr(), w("TaskbarStats").as_ptr(),
                                    WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), hinst, null());
         TASKBAR_CREATED.with(|t| t.set(RegisterWindowMessageW(w("TaskbarCreated").as_ptr())));
+        let ov_cls = w("TaskbarStatsOverlay");
+        let wc = WNDCLASSW { lpfnWndProc: Some(ov_wndproc), hInstance: hinst, lpszClassName: ov_cls.as_ptr(), ..std::mem::zeroed() };
+        RegisterClassW(&wc);
+        // never takes focus from the game; click-through (WS_EX_TRANSPARENT) while locked
+        let ov_locked = settings::overlay_locked();
+        let ov_hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | if ov_locked { WS_EX_TRANSPARENT } else { 0 },
+                                      ov_cls.as_ptr(), w("TaskbarStats overlay").as_ptr(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), hinst, null());
 
         let mut icon: HICON = null_mut();
         LoadIconMetric(hinst, 1 as _, LIM_SMALL, &mut icon);
@@ -98,6 +110,8 @@ pub fn run() {
             ticks: 0, startup: installer::is_installed_copy() && installer::start_with_windows(), displays: Vec::new(),
             style: settings::style(), power_max: settings::power_max(), anim: render::Anim { flicker: 1.0, ..Default::default() }, motion: true, frame_ms: 0, last_frame: 0, frames: 0,
             oled: false, last_over: 0, last_fade: 0, fade_ms: 0,
+            ov_hwnd, ov_fonts: Fonts::new(), ov_on: false, ov_layout: settings::overlay_layout(), ov_locked, gaming: false, ov_cols: Vec::new(),
+            ov_shown: false, ov_pos: settings::overlay_pos(), ov_drag: None, ov_lock_x: i32::MAX,
         };
         bar.add_tool();
         bar.tray(NIM_ADD);
@@ -106,9 +120,10 @@ pub fn run() {
         bar.fg_hook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, null_mut(), Some(win_event), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         SetTimer(hwnd, 1, 1000, None);
         bar.set_oled(settings::oled());
+        bar.set_overlay(settings::overlay());
 
         // driver and GPU-library start-up take a while: open the sensors off the UI thread so the bar appears immediately
-        let (c, g, m) = (settings::show("Cpu") || settings::show("Power"), settings::show("Gpu") || settings::show("Power"), settings::show("Ram"));
+        let (c, g, m) = (settings::show("Cpu") || settings::show("Power"), settings::show("Gpu") || settings::show("Power") || settings::show("Vram"), settings::show("Ram"));
         let h = hwnd as usize;
         std::thread::spawn(move || {
             let s = Box::new(Sensors::open(c, g, m));
@@ -140,6 +155,7 @@ unsafe extern "system" fn win_event(_: HWINEVENTHOOK, ev: u32, hwnd: HWND, id_ob
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_TIMER => { match wp { 2 => { with(|b| b.frame()); } 3 => { with(|b| b.hover()); } _ => { with(|b| b.tick()); } } 0 }
+        WM_HOTKEY => { with(|b| b.set_locked(!b.ov_locked)); 0 }
         WM_TRAY => {
             let m = (lp & 0xFFFF) as u32;
             if m == WM_RBUTTONUP || m == WM_CONTEXTMENU { menu(hwnd); }
@@ -172,6 +188,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             with(|b| { b.tray(NIM_ADD); b.refresh_target(); b.layout_stale = true; b.place(); });
             0
         }
+        _ => DefWindowProcW(hwnd, msg, wp, lp),
+    }
+}
+
+unsafe extern "system" fn ov_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT, // clicking the overlay never takes focus from the game
+        WM_SETCURSOR => { SetCursor(LoadCursorW(null_mut(), IDC_SIZEALL)); 1 }
+        WM_LBUTTONDOWN => { let x = (lp & 0xFFFF) as i16 as i32; with(|b| b.ov_down(x)); 0 }
+        WM_MOUSEMOVE => { with(|b| b.ov_move()); 0 }
+        WM_LBUTTONUP | WM_CAPTURECHANGED => { with(|b| b.ov_up()); 0 }
         _ => DefWindowProcW(hwnd, msg, wp, lp),
     }
 }
@@ -210,6 +237,28 @@ fn menu(hwnd: HWND) {
         let on = cmd == ID_MODE + 1;
         settings::set_oled(on);
         with(|b| b.set_oled(on));
+    } else if cmd == ID_MODE + 2 {
+        let on = !settings::overlay();
+        settings::set_overlay(on);
+        with(|b| { b.set_overlay(on); b.tick(); });
+    } else if (ID_MODE + 10..=ID_MODE + 10 + settings::SLIM as usize).contains(&cmd) {
+        let v = (cmd - ID_MODE - 10) as u32;
+        settings::set_overlay_layout(v);
+        with(|b| { b.ov_layout = v; b.tick(); });
+    } else if cmd == ID_MODE + 3 {
+        with(|b| b.set_locked(!b.ov_locked));
+    } else if cmd == ID_MODE + 4 {
+        settings::set_overlay_pos(None);
+        with(|b| { b.ov_pos = None; b.tick(); });
+    } else if cmd == ID_ORDER + 99 {
+        settings::set_order(&settings::ORDER);
+        with(|b| b.tick());
+    } else if (ID_ORDER..ID_ORDER + 2 * settings::ORDER.len()).contains(&cmd) {
+        let (i, right) = ((cmd - ID_ORDER) / 2, (cmd - ID_ORDER) % 2 == 1);
+        let mut order = settings::order();
+        let j = if right { i + 1 } else { i.wrapping_sub(1) };
+        if j < order.len() { order.swap(i, j); settings::set_order(&order); }
+        with(|b| b.tick());
     } else if cmd == ID_UPDATE {
         std::thread::spawn(update::check_by_hand);
     } else if cmd == ID_EXIT {
@@ -242,8 +291,30 @@ impl Bar {
         let mode = CreatePopupMenu();
         AppendMenuW(mode, MF_STRING | flag(!self.oled), ID_MODE, w("Classic").as_ptr());
         AppendMenuW(mode, MF_STRING | flag(self.oled), ID_MODE + 1, w("OLED").as_ptr());
+        AppendMenuW(mode, MF_SEPARATOR, 0, null());
+        AppendMenuW(mode, MF_STRING | flag(self.ov_on), ID_MODE + 2, w("Gaming overlay").as_ptr());
+        let layout = CreatePopupMenu();
+        for (v, label) in [(settings::GRID, "Grid"), (settings::TWO_LINE, "Two-line"), (settings::SLIM, "Slim")] {
+            AppendMenuW(layout, MF_STRING | flag(self.ov_layout == v), ID_MODE + 10 + v as usize, w(label).as_ptr());
+        }
+        let on = if self.ov_on { 0 } else { MF_GRAYED };
+        AppendMenuW(mode, MF_POPUP | on, layout as usize, w("Overlay layout").as_ptr());
+        AppendMenuW(mode, MF_STRING | on | flag(self.ov_locked), ID_MODE + 3, w("Lock overlay\tCtrl+Shift+L").as_ptr());
+        AppendMenuW(mode, MF_STRING | on, ID_MODE + 4, w("Reset overlay position").as_ptr());
+        // Arrange: the stats in their current order, each with Move left / Move right
+        let arrange = CreatePopupMenu();
+        let order = settings::order();
+        for (i, key) in order.iter().enumerate() {
+            let sub = CreatePopupMenu();
+            AppendMenuW(sub, MF_STRING | if i == 0 { MF_GRAYED } else { 0 }, ID_ORDER + 2 * i, w("Move left").as_ptr());
+            AppendMenuW(sub, MF_STRING | if i + 1 == order.len() { MF_GRAYED } else { 0 }, ID_ORDER + 2 * i + 1, w("Move right").as_ptr());
+            AppendMenuW(arrange, MF_POPUP, sub as usize, w(short_name(key)).as_ptr());
+        }
+        AppendMenuW(arrange, MF_SEPARATOR, 0, null());
+        AppendMenuW(arrange, MF_STRING, ID_ORDER + 99, w("Reset to default order").as_ptr());
         let m = CreatePopupMenu();
         AppendMenuW(m, MF_POPUP, show as usize, w("Show").as_ptr());
+        AppendMenuW(m, MF_POPUP, arrange as usize, w("Arrange").as_ptr());
         AppendMenuW(m, MF_POPUP, style as usize, w("Style").as_ptr());
         AppendMenuW(m, MF_POPUP, mode as usize, w("Mode").as_ptr());
         AppendMenuW(m, MF_POPUP, display as usize, w("Display").as_ptr());
@@ -328,15 +399,27 @@ impl Bar {
         let show = settings::show;
         self.refresh_target();
         if let Some(s) = &mut self.sensors {
-            s.configure(show("Cpu") || show("Power"), show("Gpu") || show("Power"), show("Ram"));
+            s.configure(show("Cpu") || show("Power"), show("Gpu") || show("Power") || show("Vram"), show("Ram"));
             s.update();
         }
         let r = self.sensors.as_ref().map(|s| s.readings).unwrap_or_default();
         if show("Net") { self.net.update(); }
-        if show("Fps") { self.fps.start(); } else if self.fps.running() { self.fps.stop(); }
+        if show("Fps") || self.ov_on { self.fps.start(); } else if self.fps.running() { self.fps.stop(); } // the overlay finds games by their frames
+        let was_gaming = self.gaming;
+        self.gaming = self.ov_on && self.fps.read().is_some();
         self.batteries.wanted.store(show("Batteries"), Ordering::Relaxed);
         self.update_levels(&r);
-        self.build_columns(&r);
+        if self.gaming { // the overlay always shows icons and text, whatever the bar's style
+            self.build_columns(&r, settings::ICONS_AND_TEXT);
+            // icon + its two lines (a stat's column also carries its widest-value samples after them, for sizing the bar)
+            self.ov_cols = self.cols.iter().map(|c| c.two[..c.two.len().min(3)].to_vec()).collect();
+        }
+        self.build_columns(&r, self.style);
+        if self.gaming { self.anim.liquid = self.ov_cols.iter().any(|c| c[0].contains("bat:")); }
+        if was_gaming && !self.gaming {
+            self.hide_overlay();
+            if self.asleep() { unsafe { KillTimer(self.hwnd, 1); } } // OLED was faded out under the game: back to sleep
+        }
 
         let bats = self.batteries.current.lock().map(|b| b.clone()).unwrap_or_default();
         let mut lines: Vec<String> = Vec::new();
@@ -345,6 +428,8 @@ impl Bar {
             if show("Gpu") { lines.push(format!("GPU {}, {}", fmt::temp(r.gpu_temp), fmt::pct(r.gpu_load))); }
             if show("Net") { lines.push(format!("↓ {}   ↑ {}", fmt::speed(self.net.down), fmt::speed(self.net.up))); }
             if show("Ram") { lines.push(format!("RAM {}", fmt::pct(r.ram_load))); }
+            if show("Vram") { lines.push(format!("VRAM {}", fmt::pct(vram_pct(&r)))); }
+            if show("Fps") { if let Some((a, l)) = self.fps.read() { lines.push(format!("FPS {a}, 1% low {l}")); } }
             if show("Power") { lines.push(format!("CPU {}, GPU {} (bolt full at {} W)", fmt::watt(r.cpu_power), fmt::watt(r.gpu_power), self.power_max)); }
         }
         lines.extend(bats.iter().map(|b| format!("{} ({})   {}%", b.name, b.link, b.percent)));
@@ -360,64 +445,71 @@ impl Bar {
         self.place();
     }
 
-    fn build_columns(&mut self, r: &Readings) {
+    fn build_columns(&mut self, r: &Readings, style: u32) {
         let show = settings::show;
         self.cols.clear();
-        let style = self.style;
         let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<String>>();
         // with 3 rows the watts go under temperature and usage, and RAM % under the network speeds
         let fold = show("Cpu") && show("Gpu") && show("Power");
         let fold_ram = show("Net") && show("Ram");
-        if show("Cpu") {
-            let (t, l, p) = (format!("CPU {}", fmt::temp(r.cpu_temp)), format!("CPU {}", fmt::pct(r.cpu_load)), format!("CPU {}", fmt::watt(r.cpu_power)));
-            self.add(1, s(&[&t, &l, "CPU 100°C", "CPU 100%"]), fold.then(|| s(&[&t, &l, &p, "CPU 100°C", "CPU 100%", "CPU 999 W"])), false);
-        }
-        if show("Gpu") {
-            let (t, l, p) = (format!("GPU {}", fmt::temp(r.gpu_temp)), format!("GPU {}", fmt::pct(r.gpu_load)), format!("GPU {}", fmt::watt(r.gpu_power)));
-            self.add(2, s(&[&t, &l, "GPU 100°C", "GPU 100%"]), fold.then(|| s(&[&t, &l, &p, "GPU 100°C", "GPU 100%", "GPU 999 W"])), false);
-        }
-        if show("Net") {
-            let (d, u, m) = (format!("↓ {}", fmt::speed(self.net.down)), format!("↑ {}", fmt::speed(self.net.up)), format!("RAM {}", fmt::pct(r.ram_load)));
-            self.add(3, s(&[&d, &u, "↓ 999.9 KB/s", "↑ 999.9 KB/s"]), fold_ram.then(|| s(&[&d, &u, &m, "↓ 999.9 KB/s", "↑ 999.9 KB/s", "RAM 100%"])), false);
-        }
-        if show("Fps") {
-            let (a, l) = match self.fps.read() { Some((a, l)) => (format!("FPS {a}"), format!("1% {l}")), None => ("FPS —".into(), "1% —".into()) };
-            self.add(1, s(&[&a, &l, "FPS 999", "1% 999"]), None, false);
-        }
-        if show("Ram") {
-            let ram = match (r.ram_used, r.ram_avail) { (Some(u), Some(a)) => format!("{:.1} / {:.1} GB", u, u + a), _ => "—".into() };
-            self.add(4, s(&[&format!("RAM {}", fmt::pct(r.ram_load)), &ram, "RAM 100%", "99.9 / 99.9 GB"]), None, fold_ram);
-        }
-        if show("Power") {
-            self.add(5, s(&[&format!("CPU {}", fmt::watt(r.cpu_power)), &format!("GPU {}", fmt::watt(r.gpu_power)), "CPU 999 W", "GPU 999 W"]), None, fold);
+        self.anim.liquid = false;
+        for key in settings::order() {
+            match key {
+                "Cpu" if show("Cpu") => {
+                    let (t, l, p) = (format!("CPU {}", fmt::temp(r.cpu_temp)), format!("CPU {}", fmt::pct(r.cpu_load)), format!("CPU {}", fmt::watt(r.cpu_power)));
+                    self.add(1, s(&[&t, &l, "CPU 100°C", "CPU 100%"]), fold.then(|| s(&[&t, &l, &p, "CPU 100°C", "CPU 100%", "CPU 999 W"])), false);
+                }
+                "Gpu" if show("Gpu") => {
+                    let (t, l, p) = (format!("GPU {}", fmt::temp(r.gpu_temp)), format!("GPU {}", fmt::pct(r.gpu_load)), format!("GPU {}", fmt::watt(r.gpu_power)));
+                    self.add(2, s(&[&t, &l, "GPU 100°C", "GPU 100%"]), fold.then(|| s(&[&t, &l, &p, "GPU 100°C", "GPU 100%", "GPU 999 W"])), false);
+                }
+                "Net" if show("Net") => {
+                    let (d, u, m) = (format!("↓ {}", fmt::speed(self.net.down)), format!("↑ {}", fmt::speed(self.net.up)), format!("RAM {}", fmt::pct(r.ram_load)));
+                    self.add(3, s(&[&d, &u, "↓ 999.9 KB/s", "↑ 999.9 KB/s"]), fold_ram.then(|| s(&[&d, &u, &m, "↓ 999.9 KB/s", "↑ 999.9 KB/s", "RAM 100%"])), false);
+                }
+                "Fps" if show("Fps") => {
+                    let (a, l) = match self.fps.read() { Some((a, l)) => (format!("FPS {a}"), format!("1% {l}")), None => ("FPS —".into(), "1% —".into()) };
+                    self.add(1, s(&[&a, &l, "FPS 999", "1% 999"]), None, false);
+                }
+                "Ram" if show("Ram") => {
+                    let ram = match (r.ram_used, r.ram_avail) { (Some(u), Some(a)) => format!("{:.1} / {:.1} GB", u, u + a), _ => "—".into() };
+                    self.add(4, s(&[&format!("RAM {}", fmt::pct(r.ram_load)), &ram, "RAM 100%", "99.9 / 99.9 GB"]), None, fold_ram);
+                }
+                "Vram" if show("Vram") => {
+                    let v = match (r.vram_used, r.vram_total) { (Some(u), Some(t)) => format!("{:.1} / {:.1} GB", u, t), _ => "—".into() };
+                    self.add(4, s(&[&format!("VRAM {}", fmt::pct(vram_pct(r))), &v, "VRAM 100%", "99.9 / 99.9 GB"]), None, false);
+                }
+                "Power" if show("Power") => {
+                    self.add(5, s(&[&format!("CPU {}", fmt::watt(r.cpu_power)), &format!("GPU {}", fmt::watt(r.gpu_power)), "CPU 999 W", "GPU 999 W"]), None, fold);
+                }
+                "Batteries" if show("Batteries") => { // one icon + % per device that reported a battery; devices that can't report never appear
+                    let bats = self.batteries.current.lock().map(|b| b.clone()).unwrap_or_default();
+                    self.anim.liquid = style != settings::TEXT && !bats.is_empty();
+                    for b in bats {
+                        let pct = format!("{}%", b.percent);
+                        // icon styles: the device's outline filled with liquid to its level; text only: the Fluent glyph as before
+                        let col = match style {
+                            settings::TEXT => vec![glyph(b.kind), pct],
+                            settings::ICONS => vec![format!("{}bat:{}:{}", render::ICON, b.kind, b.percent)],
+                            _ => vec![format!("{}bat:{}:{}", render::ICON, b.kind, b.percent), pct],
+                        };
+                        self.add(6, col, None, false);
+                    }
+                }
+                _ => {}
+            }
         }
         if style != settings::TEXT {
             // the stat's icon goes in front of its lines; icons-only keeps just the icon (values are in the tooltip)
             let tags = [(1, "cpu"), (2, "gpu"), (3, "net"), (4, "ram"), (5, "power")];
             for c in self.cols.iter_mut() {
-                if c.two[0].starts_with("FPS") { continue; } // FPS shares the CPU's priority but has no icon
-                let Some(&(_, tag)) = tags.iter().find(|(p, _)| *p == c.prio) else { continue };
+                let Some(&(_, mut tag)) = tags.iter().find(|(p, _)| *p == c.prio) else { continue };
+                if c.two[0].starts_with("VRAM") { tag = "vram"; } // shares RAM's priority
+                if c.two[0].starts_with("FPS") { tag = "fps"; } // shares the CPU's priority
                 let tag = format!("{}{tag}", render::ICON);
                 if style == settings::ICONS { c.two = vec![tag]; c.three = None; c.skip3 = false; }
                 else { c.two.insert(0, tag.clone()); if let Some(t) = &mut c.three { t.insert(0, tag); } }
             }
-        }
-        // one icon + % per device that reported a battery; devices that can't report never appear
-        if show("Batteries") {
-            let bats = self.batteries.current.lock().map(|b| b.clone()).unwrap_or_default();
-            self.anim.liquid = style != settings::TEXT && !bats.is_empty();
-            for b in bats {
-                let pct = format!("{}%", b.percent);
-                // icon styles: the device's outline filled with liquid to its level; text only: the Fluent glyph as before
-                let col = match style {
-                    settings::TEXT => vec![glyph(b.kind), pct],
-                    settings::ICONS => vec![format!("{}bat:{}:{}", render::ICON, b.kind, b.percent)],
-                    _ => vec![format!("{}bat:{}:{}", render::ICON, b.kind, b.percent), pct],
-                };
-                self.add(6, col, None, false);
-            }
-        } else {
-            self.anim.liquid = false;
         }
     }
 
@@ -505,7 +597,7 @@ impl Bar {
     }
 
     /// Faded out in OLED mode: nothing is read, drawn or animated until the pointer comes back to the taskbar.
-    fn asleep(&self) -> bool { self.oled && self.fonts.alpha == 0 }
+    fn asleep(&self) -> bool { self.oled && self.fonts.alpha == 0 && !self.gaming }
 
     fn set_oled(&mut self, on: bool) {
         self.oled = on;
@@ -522,6 +614,12 @@ impl Bar {
     /// OLED: one pointer check (timer 3). Fades toward shown while the pointer is on the taskbar or left it under LINGER_MS ago.
     fn hover(&mut self) {
         if !self.oled { return; }
+        if self.ov_on && self.asleep() && self.fps.read().is_some() { // a game started while faded out: the overlay takes over
+            self.gaming = true;
+            unsafe { SetTimer(self.hwnd, 1, 1000, None); }
+            self.tick();
+        }
+        if self.gaming { self.set_hover_timer(HOVER_MS); return; } // the bar is hidden under the overlay anyway
         let now = now_ms();
         let mut over = false;
         unsafe {
@@ -551,7 +649,7 @@ impl Bar {
         if next == 0 { // fell asleep: stop the 1 s readings, the animation and the FPS trace
             unsafe { KillTimer(self.hwnd, 1); }
             self.set_animating(false);
-            self.fps.set_paused(true);
+            self.fps.set_paused(!self.ov_on); // the overlay still needs frames to notice a game
             self.set_hover_timer(HOVER_MS);
         } else if next == want { self.set_hover_timer(HOVER_MS); } else { self.set_hover_timer(16); }
     }
@@ -567,6 +665,8 @@ impl Bar {
         a.cpu = r.cpu_load.unwrap_or(0.0) / 100.0;
         a.gpu = r.gpu_load.unwrap_or(0.0) / 100.0;
         a.ram = r.ram_load.unwrap_or(0.0) / 100.0;
+        a.vram = vram_pct(r).unwrap_or(0.0) / 100.0;
+        a.fps = self.fps.read().map_or(0.0, |(avg, _)| avg as f32);
         a.down = render::net_level(self.net.down);
         a.up = render::net_level(self.net.up);
         let total = r.cpu_power.unwrap_or(0.0) + r.gpu_power.unwrap_or(0.0);
@@ -589,13 +689,90 @@ impl Bar {
 
     /// One animation frame: move the fans and arrows, flicker the bolt, redraw (the text layer is reused).
     fn frame(&mut self) {
-        if !self.visible || self.frame_ms == 0 || self.asleep() { return; }
+        if !(if self.gaming { self.ov_shown } else { self.visible }) || self.frame_ms == 0 || self.asleep() { return; }
         let now = now_ms();
         let dt = (now.saturating_sub(self.last_frame)).min(200) as f32 / 1000.0;
         self.last_frame = now;
         self.frames += 1;
         render::advance(&mut self.anim, dt, self.frames);
-        render::frame(self.hwnd, &mut self.fonts, &self.anim, self.fg);
+        if self.gaming { render::frame(self.ov_hwnd, &mut self.ov_fonts, &self.anim, (255, 255, 255)); }
+        else { render::frame(self.hwnd, &mut self.fonts, &self.anim, self.fg); }
+    }
+
+    fn set_overlay(&mut self, on: bool) {
+        self.ov_on = on;
+        unsafe {
+            // Ctrl+Shift+L is only taken while the overlay is on (if another app holds it, the menu item still works)
+            if on { RegisterHotKey(self.hwnd, 1, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, b'L' as u32); } else { UnregisterHotKey(self.hwnd, 1); }
+        }
+        if !on && self.gaming { self.gaming = false; self.hide_overlay(); }
+    }
+
+    fn set_locked(&mut self, v: bool) {
+        self.ov_locked = v;
+        settings::set_overlay_locked(v);
+        unsafe {
+            let ex = GetWindowLongPtrW(self.ov_hwnd, GWL_EXSTYLE);
+            let t = WS_EX_TRANSPARENT as isize;
+            SetWindowLongPtrW(self.ov_hwnd, GWL_EXSTYLE, if v { ex | t } else { ex & !t });
+        }
+        if self.gaming { self.place_overlay(); }
+    }
+
+    fn hide_overlay(&mut self) {
+        if self.ov_shown { unsafe { ShowWindow(self.ov_hwnd, SW_HIDE); } self.ov_shown = false; }
+        self.set_animating(false);
+    }
+
+    /// Default spot: top-left of the taskbar's monitor. A saved spot on a monitor that is gone falls back to it.
+    fn overlay_at(&self) -> (i32, i32) {
+        if let Some((x, y)) = self.ov_pos {
+            if unsafe { !windows_sys::Win32::Graphics::Gdi::MonitorFromPoint(POINT { x: x + 8, y: y + 8 }, windows_sys::Win32::Graphics::Gdi::MONITOR_DEFAULTTONULL).is_null() } { return (x, y); }
+        }
+        (self.target_bounds.left + self.g(24), self.target_bounds.top + self.g(24))
+    }
+
+    fn place_overlay(&mut self) {
+        let cells: Vec<Vec<String>> = self.ov_cols.iter().map(|c| compact(c)).collect();
+        let rows: Vec<Vec<Vec<String>>> = match self.ov_layout {
+            settings::TWO_LINE => vec![self.ov_cols.clone()],
+            settings::SLIM => vec![cells],
+            _ => cells.chunks(cells.len().div_ceil(2).max(1)).map(|r| r.to_vec()).collect(),
+        };
+        if rows.iter().all(|r| r.is_empty()) { self.hide_overlay(); return; }
+        let (x, y) = self.overlay_at();
+        unsafe {
+            self.ov_fonts.ensure(GetDpiForWindow(if self.ov_shown { self.ov_hwnd } else { self.hwnd }), 40);
+            let (_, _, lock_x) = render::paint_pill(self.ov_hwnd, x, y, &mut self.ov_fonts, &rows, self.ov_locked, &self.anim);
+            self.ov_lock_x = lock_x;
+            if !self.ov_shown { ShowWindow(self.ov_hwnd, SW_SHOWNOACTIVATE); self.ov_shown = true; }
+            SetWindowPos(self.ov_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); // above the game
+        }
+        self.set_animating(self.motion);
+    }
+
+    // Unlocked overlay: click the padlock to lock it, drag anywhere else to move it; the spot is saved on release.
+    fn ov_down(&mut self, x: i32) {
+        if self.ov_locked { return; }
+        if x >= self.ov_lock_x { self.set_locked(true); return; }
+        let (ox, oy) = self.overlay_at();
+        let mut p: POINT = unsafe { std::mem::zeroed() };
+        unsafe { GetCursorPos(&mut p); SetCapture(self.ov_hwnd); }
+        self.ov_drag = Some((p.x - ox, p.y - oy));
+    }
+
+    fn ov_move(&mut self) {
+        let Some((dx, dy)) = self.ov_drag else { return };
+        let mut p: POINT = unsafe { std::mem::zeroed() };
+        unsafe { GetCursorPos(&mut p); }
+        self.ov_pos = Some((p.x - dx, p.y - dy));
+        unsafe { SetWindowPos(self.ov_hwnd, null_mut(), p.x - dx, p.y - dy, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE); }
+    }
+
+    fn ov_up(&mut self) {
+        if self.ov_drag.take().is_none() { return; }
+        unsafe { ReleaseCapture(); }
+        settings::set_overlay_pos(self.ov_pos);
     }
 
     fn place(&mut self) {
@@ -611,7 +788,13 @@ impl Bar {
             // an auto-hide taskbar parks itself almost fully below its screen
             let taskbar_hidden = tb.top >= self.target_bounds.bottom - 4;
             let fullscreen = foreground_fullscreen_on(&self.target_bounds);
-            self.fps.set_paused(taskbar_hidden || fullscreen || self.asleep()); // nobody can see the numbers then, so the trace stops delivering events
+            // nobody can see the numbers then, so the trace stops delivering events (unless the overlay needs them to spot a game)
+            self.fps.set_paused(!self.ov_on && (taskbar_hidden || fullscreen || self.asleep()));
+            if self.gaming {
+                if self.visible { ShowWindow(self.hwnd, SW_HIDE); self.visible = false; }
+                self.place_overlay();
+                return;
+            }
             if taskbar_hidden || fullscreen || self.cols.is_empty() { self.hide(); return; }
             if self.asleep() { return; } // invisible: a taskbar move is picked up on waking
             if self.layout_stale || self.layout_for != bar { self.request_scan(bar); }
@@ -657,6 +840,7 @@ impl Bar {
         unsafe {
             if !self.loc_hook.is_null() { UnhookWinEvent(self.loc_hook); }
             if !self.fg_hook.is_null() { UnhookWinEvent(self.fg_hook); }
+            UnregisterHotKey(self.hwnd, 1);
         }
         self.tray(NIM_DELETE); // otherwise a dead icon lingers in the tray until hovered
         self.fps.stop();
@@ -677,4 +861,20 @@ fn foreground_fullscreen_on(b: &RECT) -> bool {
         let (cx, cy) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
         SHQueryUserNotificationState(&mut q) == 0 && (q == 3 || q == 4) && cx >= b.left && cx < b.right && cy >= b.top && cy < b.bottom
     }
+}
+
+fn vram_pct(r: &Readings) -> Option<f32> { r.vram_used.zip(r.vram_total).filter(|(_, t)| *t > 0.0).map(|(u, t)| (100.0 * u / t).clamp(0.0, 100.0)) }
+
+fn short_name(key: &str) -> &'static str {
+    match key { "Cpu" => "CPU", "Gpu" => "GPU", "Fps" => "FPS", "Net" => "Download / upload", "Ram" => "RAM", "Vram" => "VRAM", "Power" => "Power", _ => "Device batteries" }
+}
+
+/// One line for the slim and grid overlay: labels dropped (the icon says what it is); RAM and VRAM keep just their %.
+pub fn compact(c: &[String]) -> Vec<String> {
+    let tag = c[0].clone();
+    let lines = &c[1..];
+    if tag.contains("bat:") || lines.is_empty() { return c.to_vec(); }
+    let strip = |l: &str| ["CPU ", "GPU ", "FPS ", "VRAM ", "RAM "].iter().find_map(|p| l.strip_prefix(p)).unwrap_or(l).to_string();
+    let keep = if tag.ends_with("ram") { 1 } else { lines.len() };
+    vec![tag, lines[..keep].iter().map(|l| strip(l)).collect::<Vec<_>>().join("  ")]
 }

@@ -24,8 +24,8 @@
 </p>
 
 ```
-CPU 64°C   GPU 44°C   ↓ 14.6 KB/s    RAM 69%          CPU 53 W   🖱 69%
-CPU 9%     GPU 19%    ↑ 15.8 KB/s    21.5 / 31.1 GB   GPU 80 W
+CPU 64°C   GPU 44°C   ↓ 14.6 KB/s    RAM 69%          VRAM 22%        CPU 53 W   🖱 69%
+CPU 9%     GPU 19%    ↑ 15.8 KB/s    21.5 / 31.1 GB   3.5 / 16.0 GB   GPU 80 W
 ```
 
 | It shows | Meaning |
@@ -34,6 +34,7 @@ CPU 9%     GPU 19%    ↑ 15.8 KB/s    21.5 / 31.1 GB   GPU 80 W
 | **GPU** 44°C / 19% | Graphics card temperature and how busy it is |
 | **↓ ↑** | Download and upload speed |
 | **RAM** | Memory in use |
+| **VRAM** | Graphics card memory in use (AMD and NVIDIA) |
 | **CPU / GPU W** | How much power the processor and graphics card are drawing |
 | **🖱 ⌨ 🎧** | Battery level of your wireless mouse, keyboard or headset |
 | **FPS** 144 / 1% 98 | Average FPS and 1% low of the game in front, over the last 10 seconds. Off by default |
@@ -78,9 +79,10 @@ Everything is in the **TaskbarStats icon** in the hidden-icons area (the **^** a
 
 | Menu item | What it does |
 |---|---|
-| **Show** | Pick which stats appear: CPU, GPU, download/upload, RAM, FPS, power, device batteries |
+| **Show** | Pick which stats appear: CPU, GPU, download/upload, RAM, VRAM, FPS, power, device batteries |
+| **Arrange** | Change the order of the stats: each has **Move left** / **Move right**, plus **Reset to default order**. Default: CPU, GPU, FPS, download/upload, RAM, VRAM, power, batteries |
 | **Style** | Icons and text, Icons only, or Text only |
-| **Mode** | **Classic** (always shown) or **OLED** (fades out when you're not using the taskbar) |
+| **Mode** | **Classic** (always shown) or **OLED** (fades out when you're not using the taskbar). Also **Gaming overlay** on/off, **Overlay layout** (Grid, Two-line, Slim), **Lock overlay** (Ctrl+Shift+L) and **Reset overlay position** |
 | **Display** | Pick which monitor shows the stats |
 | **Start with Windows** | Turn starting at sign-in on or off |
 | **Check for updates** | Check for a newer version now |
@@ -94,9 +96,10 @@ Other things worth knowing:
 - **Several monitors:** pick where the stats appear under **Display** (the main display by default). Each display uses its own taskbar and scaling.
 - **Light and dark:** the text uses the Windows 11 taskbar font, and turns white or black to match your taskbar.
 - **Auto-hide:** if your taskbar auto-hides, the stats hide and appear with it, and the taskbar stays open while you point at them.
+- **Gaming overlay:** turn it on under **Mode → Gaming overlay**. While the app in front is drawing frames (a game), the stats move into a pill over the game and the taskbar stats hide; when you leave the game they come back. Pick **Grid** (default), **Two-line** or **Slim** under **Overlay layout**. Press **Ctrl+Shift+L** (or click the padlock) to unlock it, drag it where you want, then lock it again: locked, clicks go straight through to the game. It remembers where you put it. It's a normal window, nothing is injected into the game, and it can't show over games in exclusive fullscreen.
 - **OLED mode:** to protect OLED screens from burn-in, choose **Mode → OLED**. The stats fade out one second after the pointer leaves the taskbar, and fade back in as soon as it touches any part of the taskbar. While faded out, the app stops reading sensors and drawing, and only checks where the pointer is 4 times a second. Classic is the default.
 - **Fullscreen:** the stats hide while a fullscreen game or video covers their monitor.
-- **FPS:** turn it on under **Show → FPS**. It works for DirectX games (DX9 to DX12), only for the app in front, and uses nothing while it's off. Apps that draw from a helper process, such as browsers, aren't counted.
+- **FPS:** turn it on under **Show → FPS**. It works for DirectX 9 to 12, Vulkan and OpenGL games, only for the app in front, and uses nothing while it's off. Apps that draw from a helper process, such as browsers, aren't counted.
 
 ---
 
@@ -110,6 +113,8 @@ Each stat can have its own small animated icon, drawn in the taskbar's text colo
 | **GPU card** (two fans) | Both fans spin, in opposite directions, faster as the graphics card gets busier |
 | **Download / upload arrows** | Blue arrows fall for download, green arrows rise for upload, each at its own speed. Still when nothing is moving |
 | **RAM stick** | Its 6 chips light up as memory fills (each chip ≈ 17%) |
+| **Speedometer** | FPS: the needle and arc show the average FPS (full at 300): green from 60, yellow from 30, red below |
+| **Graphics card with chips** | Its 6 memory chips light up as VRAM fills: green, yellow from 75%, red from 90% |
 | **Power bolt** | Flickers brighter as the CPU and GPU draw more power, compared with the highest power seen on your PC |
 | **Mouse / keyboard / headset** | The device's outline fills with liquid to its battery level: green 100–50%, light green 49–21%, yellow 20–10%, red 9–0% |
 
@@ -123,6 +128,8 @@ Pick how the stats look under **Style** in the tray menu: **Icons and text** (de
 | **CPU / GPU fans** | Spin speed = usage × 300° per second (100% ≈ 0.8 turns a second) |
 | **Download / upload arrows** | Speed on a log scale: still below 1 KB/s, 10 KB/s = 20%, 1 MB/s = 60%, 100 MB/s or more = full speed |
 | **RAM stick** | Chips lit = RAM in use ÷ installed RAM × 6, rounded down (49% → 2, 69% → 4, 100% → 6) |
+| **Speedometer** | Needle and arc = average FPS ÷ 300 (150 FPS → half way) |
+| **VRAM card** | Chips lit = VRAM in use ÷ the card's memory × 6, rounded down. Read from the AMD (ADL) or NVIDIA (NVML) driver |
 | **Power bolt** | Brightness = CPU W + GPU W ÷ the highest total seen. That max starts at 375 W, rises whenever you go past it, and is remembered between restarts |
 | **Device batteries** | Liquid level = the battery %, color by the bands above |
 
@@ -209,7 +216,7 @@ Don't want a driver at all? Uninstall **PawnIO** from Installed apps. TaskbarSta
 | A Start menu shortcut | Start menu |
 | Start with Windows *(if ticked)* | Task Scheduler, task named `TaskbarStats` |
 | PawnIO driver *(only if missing)* | `C:\Program Files\PawnIO` |
-| Your **Show**, **Style**, **Mode** and **Display** choices, and the highest power seen (for the bolt) | `HKEY_CURRENT_USER\Software\TaskbarStats` |
+| Your **Show**, **Arrange**, **Style**, **Mode**, overlay and **Display** choices, the overlay's position, and the highest power seen (for the bolt) | `HKEY_CURRENT_USER\Software\TaskbarStats` |
 
 Nothing else: no background services, no tracking.
 

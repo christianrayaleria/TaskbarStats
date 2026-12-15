@@ -1,5 +1,5 @@
 // Development checks without a UI: --selftest, --layouttest, --fpstest <pid> <seconds> (same as 1.5.2).
-use crate::{batteries, fmt, fps, installer, layout, render, update, win::*};
+use crate::{batteries, fmt, fps, installer, layout, render, settings, update, win::*};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowExW, FindWindowW};
@@ -40,6 +40,13 @@ pub fn run() {
     let z = render::Anim::default();
     check(render::frame_ms(&z) == 0 && render::frame_ms(&render::Anim { cpu: 1.0, ..z }) == 100
         && render::frame_ms(&render::Anim { cpu: 0.02, ..z }) == 500 && render::frame_ms(&render::Anim { power: 0.3, ..z }) == 250, "frame rate");
+    check(settings::parse_order("") == settings::ORDER && settings::parse_order("Ram, Cpu,Bogus,Ram")[..3] == ["Ram", "Cpu", "Gpu"] && settings::parse_order("Ram,Cpu").len() == 8, "stat order");
+    let v = |a: &[&str]| a.iter().map(|x| x.to_string()).collect::<Vec<String>>();
+    check(crate::bar::compact(&v(&["\u{1}cpu", "CPU 54°C", "CPU 7%"])) == v(&["\u{1}cpu", "54°C  7%"])
+        && crate::bar::compact(&v(&["\u{1}vram", "VRAM 37%", "5.9 / 16.0 GB"])) == v(&["\u{1}vram", "37%"])
+        && crate::bar::compact(&v(&["\u{1}fps", "FPS 144", "1% 98"])) == v(&["\u{1}fps", "144  1% 98"])
+        && crate::bar::compact(&v(&["\u{1}bat:Mouse:71", "71%"])) == v(&["\u{1}bat:Mouse:71", "71%"]), "overlay cells");
+    check(render::fps_level(150.0) == 0.5 && render::fps_level(999.0) == 1.0 && render::fps_color(59.0, 1, 2) == 2 && render::fps_color(60.0, 1, 2) == 1 && render::fps_color(10.0, 1, 2) == 0xFFE2_4B4A, "fps gauge");
     check(render::fade_step(255, 0, 250) == 0 && render::fade_step(0, 255, 16) == 17 && render::fade_step(250, 255, 100) == 255
         && render::fade_step(10, 0, 5000) == 0 && render::fade_step(128, 128, 16) == 128, "OLED fade step");
     check(update::sha256_hex(b"abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "sha256");
@@ -80,7 +87,8 @@ pub fn fps_test(args: &[String]) {
     let mut lines = Vec::new();
     for s in 1..=secs {
         std::thread::sleep(std::time::Duration::from_secs(1));
-        lines.push(format!("{s}s: {}  running={} failed={}", f.read().map_or("no frames".into(), |(a, l)| format!("avg {a} / 1% low {l}")), f.running(), f.failed));
+        lines.push(format!("{s}s: {}  running={} failed={}", f.read().map_or("no frames".into(), |(a, l)| format!("avg {a} / 1% low {l}")), f.running(), f.failed)
+            + &format!("  dxgi={:?} kernel={:?}", f.read_from(0), f.read_from(1)));
     }
     out("fpstest.txt", &lines);
 }

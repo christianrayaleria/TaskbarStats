@@ -53,3 +53,32 @@ pub fn set_power_max(w: u32) { reg_set_dword(HKCU, KEY, "PowerMax", w); }
 /// OLED mode: the stats fade out while the pointer is away from the taskbar. Off (Classic) by default.
 pub fn oled() -> bool { reg_dword(HKCU, KEY, "Oled") == Some(1) }
 pub fn set_oled(on: bool) { reg_set_dword(HKCU, KEY, "Oled", on as u32); }
+
+/// Left-to-right order of the stats. Saved as "Cpu,Gpu,..."; unknown keys are dropped and missing ones added in default order.
+pub const ORDER: [&str; 8] = ["Cpu", "Gpu", "Fps", "Net", "Ram", "Vram", "Power", "Batteries"];
+pub fn order() -> Vec<&'static str> { parse_order(&reg_string(HKCU, KEY, "Order").unwrap_or_default()) }
+pub fn parse_order(saved: &str) -> Vec<&'static str> {
+    let mut v: Vec<&'static str> = Vec::new();
+    for k in saved.split(',').chain(ORDER) { if let Some(&o) = ORDER.iter().find(|o| **o == k.trim()) { if !v.contains(&o) { v.push(o); } } }
+    v
+}
+pub fn set_order(v: &[&str]) { reg_set_string(HKCU, KEY, "Order", &v.join(",")); }
+
+/// Gaming overlay: a pill over the game while the app in front is drawing frames. Off by default. Layout: 0 grid, 1 two-line, 2 slim.
+pub const GRID: u32 = 0;
+pub const TWO_LINE: u32 = 1;
+pub const SLIM: u32 = 2;
+pub fn overlay() -> bool { reg_dword(HKCU, KEY, "Overlay") == Some(1) }
+pub fn set_overlay(on: bool) { reg_set_dword(HKCU, KEY, "Overlay", on as u32); }
+pub fn overlay_layout() -> u32 { reg_dword(HKCU, KEY, "OverlayLayout").filter(|v| *v <= SLIM).unwrap_or(GRID) }
+pub fn set_overlay_layout(v: u32) { reg_set_dword(HKCU, KEY, "OverlayLayout", v); }
+/// Locked (click-through) unless the user unlocked it to drag it.
+pub fn overlay_locked() -> bool { reg_dword(HKCU, KEY, "OverlayLocked") != Some(0) }
+pub fn set_overlay_locked(on: bool) { reg_set_dword(HKCU, KEY, "OverlayLocked", on as u32); }
+/// Last screen position of the overlay's top-left corner, "x,y".
+pub fn overlay_pos() -> Option<(i32, i32)> {
+    let v = reg_string(HKCU, KEY, "OverlayPos")?;
+    let (x, y) = v.split_once(',')?;
+    Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
+}
+pub fn set_overlay_pos(p: Option<(i32, i32)>) { reg_set_string(HKCU, KEY, "OverlayPos", &p.map_or(String::new(), |(x, y)| format!("{x},{y}"))); }
