@@ -77,6 +77,12 @@ If an update can't be installed, for example because you're offline, a notificat
 
 Everything is in the **TaskbarStats icon** in the hidden-icons area (the **^** arrow next to the clock). Click it (left or right) to open the settings panel. It slides up from the tray, follows your Windows dark or light theme, and closes when you click outside it or press Esc:
 
+<p align="center">
+  <img src="docs/panel-dark.png" width="300" alt="Settings panel in dark mode">
+  &nbsp;&nbsp;
+  <img src="docs/panel-light.png" width="300" alt="Settings panel in light mode">
+</p>
+
 | Section | What's in it |
 |---|---|
 | **Stats** | One tile per stat (CPU, GPU, FPS, network, RAM, VRAM, power, batteries): click to show or hide it. **Reorder** opens a list you drag to change the order (Alt+↑/↓ with the keyboard), with **Reset to default**. Default: CPU, GPU, FPS, download/upload, RAM, VRAM, power, batteries |
