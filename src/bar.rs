@@ -56,7 +56,7 @@ struct Bar {
     target_bar: HWND, target_bounds: RECT,
     layout: Option<(i32, i32)>, layout_for: HWND, layout_stale: bool, scanning: bool, last_scan: u64,
     loc_hook: HWINEVENTHOOK, fg_hook: HWINEVENTHOOK, hooked_tray: HWND,
-    ticks: u64, startup: bool,
+    ticks: u64, startup: bool, game_cache: (u32, bool),
     style: u32, power_max: u32, anim: render::Anim, motion: bool, frame_ms: u32, last_frame: u64, frames: u64,
     oled: bool, last_over: u64, last_fade: u64, fade_ms: u32,
     // gaming overlay: a second window shown instead of the bar while the app in front draws frames
@@ -107,7 +107,7 @@ pub fn run() {
             target_bar: null_mut(), target_bounds: std::mem::zeroed(),
             layout: None, layout_for: null_mut(), layout_stale: true, scanning: false, last_scan: 0,
             loc_hook: null_mut(), fg_hook: null_mut(), hooked_tray: null_mut(),
-            ticks: 0, startup: installer::is_installed_copy() && installer::start_with_windows(),
+            ticks: 0, game_cache: (0, false), startup: installer::is_installed_copy() && installer::start_with_windows(),
             style: settings::style(), power_max: settings::power_max(), anim: render::Anim { flicker: 1.0, ..Default::default() }, motion: true, frame_ms: 0, last_frame: 0, frames: 0,
             oled: false, last_over: 0, last_fade: 0, fade_ms: 0,
             ov_hwnd, ov_fonts: Fonts::new(), ov_on: false, ov_layout: settings::overlay_layout(), ov_locked, gaming: false, ov_cols: Vec::new(),
@@ -345,7 +345,7 @@ impl Bar {
         if show("Net") { self.net.update(); }
         if show("Fps") || self.ov_on { self.fps.start(); } else if self.fps.running() { self.fps.stop(); } // the overlay finds games by their frames
         let was_gaming = self.gaming;
-        self.gaming = self.ov_on && self.fps.read().is_some();
+        self.gaming = self.ov_on && self.fps.read().is_some() && game_in_front(&mut self.game_cache);
         self.batteries.wanted.store(show("Batteries"), Ordering::Relaxed);
         self.update_levels(&r);
         if self.gaming { // the overlay always shows icons and text, whatever the bar's style
@@ -553,7 +553,7 @@ impl Bar {
     /// OLED: one pointer check (timer 3). Fades toward shown while the pointer is on the taskbar or left it under LINGER_MS ago.
     fn hover(&mut self) {
         if !self.oled { return; }
-        if self.ov_on && self.asleep() && self.fps.read().is_some() { // a game started while faded out: the overlay takes over
+        if self.ov_on && self.asleep() && self.fps.read().is_some() && game_in_front(&mut self.game_cache) { // a game started while faded out: the overlay takes over
             self.gaming = true;
             unsafe { SetTimer(self.hwnd, 1, 1000, None); }
             self.tick();
@@ -799,6 +799,65 @@ fn foreground_fullscreen_on(b: &RECT) -> bool {
         let mut q = 0;
         let (cx, cy) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
         SHQueryUserNotificationState(&mut q) == 0 && (q == 3 || q == 4) && cx >= b.left && cx < b.right && cy >= b.top && cy < b.bottom
+    }
+}
+
+/// The overlay's game test for the window in front (it must also be drawing frames): it fills its monitor without a title bar
+/// (borderless or exclusive fullscreen), or its .exe is on Windows' own game list (Game Bar / Game Mode), so windowed games count too.
+/// `cache` keeps the list answer for the process in front, so the registry is only read when you switch apps.
+fn game_in_front(cache: &mut (u32, bool)) -> bool {
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.is_null() { return false; }
+        let mut r: RECT = std::mem::zeroed();
+        let mut mi: windows_sys::Win32::Graphics::Gdi::MONITORINFO = std::mem::zeroed();
+        mi.cbSize = std::mem::size_of_val(&mi) as u32;
+        let mon = windows_sys::Win32::Graphics::Gdi::MonitorFromWindow(fg, windows_sys::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST);
+        if GetWindowRect(fg, &mut r) != 0 && windows_sys::Win32::Graphics::Gdi::GetMonitorInfoW(mon, &mut mi) != 0
+            && fills_screen(&r, &mi.rcMonitor, GetWindowLongW(fg, GWL_STYLE) as u32) { return true; }
+        let mut pid = 0;
+        GetWindowThreadProcessId(fg, &mut pid);
+        if cache.0 != pid { *cache = (pid, on_game_list(&exe_of(pid))); }
+        cache.1
+    }
+}
+
+/// Covers the whole monitor and has no title bar. (A maximized app with an auto-hidden taskbar covers the monitor too, but keeps its title bar.)
+pub fn fills_screen(r: &RECT, mon: &RECT, style: u32) -> bool {
+    r.left <= mon.left && r.top <= mon.top && r.right >= mon.right && r.bottom >= mon.bottom && style & WS_CAPTION != WS_CAPTION
+}
+
+fn exe_of(pid: u32) -> String {
+    use windows_sys::Win32::System::Threading::*;
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() { return String::new(); }
+        let mut buf = [0u16; 1024];
+        let mut n = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut n) != 0;
+        CloseHandle(h);
+        if ok { String::from_utf16_lossy(&buf[..n as usize]) } else { String::new() }
+    }
+}
+
+/// Is this .exe one Windows knows as a game? (HKCU\System\GameConfigStore\Children\*\MatchedExeFullPath)
+fn on_game_list(exe: &str) -> bool {
+    use windows_sys::Win32::System::Registry::*;
+    if exe.is_empty() { return false; }
+    const KEY: &str = r"System\GameConfigStore\Children";
+    unsafe {
+        let mut k: HKEY = null_mut();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, w(KEY).as_ptr(), 0, KEY_READ, &mut k) != 0 { return false; }
+        let mut found = false;
+        for i in 0.. {
+            let mut name = [0u16; 256];
+            let mut n = name.len() as u32;
+            if RegEnumKeyExW(k, i, name.as_mut_ptr(), &mut n, null(), null_mut(), null_mut(), null_mut()) != 0 { break; }
+            let sub = format!("{KEY}\\{}", String::from_utf16_lossy(&name[..n as usize]));
+            if reg_string(HKEY_CURRENT_USER, &sub, "MatchedExeFullPath").is_some_and(|p| p.eq_ignore_ascii_case(exe)) { found = true; break; }
+        }
+        RegCloseKey(k);
+        found
     }
 }
 
