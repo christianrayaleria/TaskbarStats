@@ -208,7 +208,7 @@ pub fn frame_ms(a: &Anim) -> u32 {
 fn icon_of(c: &[String]) -> Option<&str> { c.first().and_then(|s| s.strip_prefix(ICON)) }
 
 /// Icon width in design pixels (96 dpi); every icon is 20 high. Device batteries are drawn on a 22-unit grid scaled to 20.
-fn icon_w(kind: &str) -> f32 {
+pub(crate) fn icon_w(kind: &str) -> f32 {
     match kind {
         "cpu" => 20.0, "gpu" => 32.0, "ram" | "vram" => 26.0, "fps" => 22.0, "lock:0" | "lock:1" => 14.0, "power" => 12.0, "net" => 16.0,
         _ => (match battery_of(kind).0 { "Mouse" => 14.0, "Keyboard" => 28.0, _ => 22.0 }) * 20.0 / 22.0,
@@ -389,12 +389,12 @@ pub fn frame(hwnd: HWND, f: &mut Fonts, anim: &Anim, fg: (u8, u8, u8)) {
 }
 
 // Icons are drawn with GDI+ straight into the premultiplied pixels, on top of the text, so they're anti-aliased and keep their colours.
-mod gp {
+pub(crate) mod gp {
     pub use windows_sys::Win32::Graphics::GdiPlus::*;
     pub const PARGB: i32 = 0x000E_200B; // PixelFormat32bppPARGB
 }
 
-fn gdiplus_ready() -> bool {
+pub(crate) fn gdiplus_ready() -> bool {
     static INIT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *INIT.get_or_init(|| unsafe {
         let input = gp::GdiplusStartupInput { GdiplusVersion: 1, DebugEventCallback: 0, SuppressBackgroundThread: 0, SuppressExternalCodecs: 0 };
@@ -503,7 +503,7 @@ fn fan(g: &G, line: u32, solid: u32, cx: f32, cy: f32, r: f32, deg: f32) {
     g.dot(solid, cx, cy, r * 0.2);
 }
 
-fn draw_icons(gr: *mut gp::GpGraphics, s: f32, icons: &[(String, f32, f32, f32)], a: &Anim, fg: (u8, u8, u8)) {
+pub(crate) fn draw_icons(gr: *mut gp::GpGraphics, s: f32, icons: &[(String, f32, f32, f32)], a: &Anim, fg: (u8, u8, u8)) {
     if gr.is_null() { return; }
     let dark = fg.0 > 128; // white text = dark taskbar
     let solid = 0xFF00_0000 | (fg.0 as u32) << 16 | (fg.1 as u32) << 8 | fg.2 as u32;

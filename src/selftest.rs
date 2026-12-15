@@ -49,6 +49,8 @@ pub fn run() {
     check(render::fps_level(150.0) == 0.5 && render::fps_level(999.0) == 1.0 && render::fps_color(59.0, 1, 2) == 2 && render::fps_color(60.0, 1, 2) == 1 && render::fps_color(10.0, 1, 2) == 0xFFE2_4B4A, "fps gauge");
     check(render::fade_step(255, 0, 250) == 0 && render::fade_step(0, 255, 16) == 17 && render::fade_step(250, 255, 100) == 255
         && render::fade_step(10, 0, 5000) == 0 && render::fade_step(128, 128, 16) == 128, "OLED fade step");
+    let panel = crate::panel::check();
+    check(panel.is_ok(), &format!("panel animation {panel:?}"));
     check(update::sha256_hex(b"abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "sha256");
     out("selftest.txt", &if fails.is_empty() { vec!["ok".to_string()] } else { fails });
 }

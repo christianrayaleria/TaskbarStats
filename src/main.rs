@@ -8,6 +8,7 @@ mod gpu;
 mod installer;
 mod layout;
 mod net;
+mod panel;
 mod pawnio;
 mod render;
 mod selftest;

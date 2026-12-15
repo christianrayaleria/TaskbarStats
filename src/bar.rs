@@ -23,18 +23,18 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_SENSORS: u32 = WM_APP + 3;
 const WM_UPDATE: u32 = WM_APP + 4;
-const ID_SHOW: usize = 100;
-const ID_DISPLAY: usize = 200;
-const ID_STARTUP: usize = 300;
-const ID_EXIT: usize = 400;
-const ID_UPDATE: usize = 500;
-const ID_STYLE: usize = 600; // + settings::TEXT / ICONS_AND_TEXT / ICONS
-const ID_MODE: usize = 700; // + 0 Classic / 1 OLED
-const ID_ORDER: usize = 800; // + 2 × position (+1 = move right); ID_ORDER + 99 = reset
+pub const ID_SHOW: usize = 100;
+pub const ID_DISPLAY: usize = 200;
+pub const ID_STARTUP: usize = 300;
+pub const ID_EXIT: usize = 400;
+pub const ID_UPDATE: usize = 500;
+pub const ID_STYLE: usize = 600; // + settings::TEXT / ICONS_AND_TEXT / ICONS
+pub const ID_MODE: usize = 700; // + 0 Classic / 1 OLED
+pub const ID_ORDER: usize = 800; // + 2 × position (+1 = move right); ID_ORDER + 99 = reset
 const HOVER_MS: u32 = 250; // OLED pointer check while settled; a few µs of work each
 const LINGER_MS: u64 = 1000; // OLED: stay shown this long after the pointer leaves the taskbar
 
-const SECTIONS: [(&str, &str); 8] = [
+pub const SECTIONS: [(&str, &str); 8] = [
     ("Cpu", "CPU (temperature, usage)"), ("Gpu", "GPU (temperature, usage)"), ("Net", "Download / upload"), ("Ram", "RAM"), ("Vram", "VRAM (graphics memory)"),
     ("Fps", "FPS (average, 1% low)"), ("Power", "Power (CPU / GPU watts)"), ("Batteries", "Device batteries (mouse, keyboard, ...)"),
 ];
@@ -56,7 +56,7 @@ struct Bar {
     target_bar: HWND, target_bounds: RECT,
     layout: Option<(i32, i32)>, layout_for: HWND, layout_stale: bool, scanning: bool, last_scan: u64,
     loc_hook: HWINEVENTHOOK, fg_hook: HWINEVENTHOOK, hooked_tray: HWND,
-    ticks: u64, startup: bool, displays: Vec<String>,
+    ticks: u64, startup: bool,
     style: u32, power_max: u32, anim: render::Anim, motion: bool, frame_ms: u32, last_frame: u64, frames: u64,
     oled: bool, last_over: u64, last_fade: u64, fade_ms: u32,
     // gaming overlay: a second window shown instead of the bar while the app in front draws frames
@@ -107,7 +107,7 @@ pub fn run() {
             target_bar: null_mut(), target_bounds: std::mem::zeroed(),
             layout: None, layout_for: null_mut(), layout_stale: true, scanning: false, last_scan: 0,
             loc_hook: null_mut(), fg_hook: null_mut(), hooked_tray: null_mut(),
-            ticks: 0, startup: installer::is_installed_copy() && installer::start_with_windows(), displays: Vec::new(),
+            ticks: 0, startup: installer::is_installed_copy() && installer::start_with_windows(),
             style: settings::style(), power_max: settings::power_max(), anim: render::Anim { flicker: 1.0, ..Default::default() }, motion: true, frame_ms: 0, last_frame: 0, frames: 0,
             oled: false, last_over: 0, last_fade: 0, fade_ms: 0,
             ov_hwnd, ov_fonts: Fonts::new(), ov_on: false, ov_layout: settings::overlay_layout(), ov_locked, gaming: false, ov_cols: Vec::new(),
@@ -158,7 +158,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_HOTKEY => { with(|b| b.set_locked(!b.ov_locked)); 0 }
         WM_TRAY => {
             let m = (lp & 0xFFFF) as u32;
-            if m == WM_RBUTTONUP || m == WM_CONTEXTMENU { menu(hwnd); }
+            if m == WM_LBUTTONUP || m == WM_RBUTTONUP || m == WM_CONTEXTMENU { crate::panel::open(); }
             0
         }
         WM_UPDATE => {
@@ -203,19 +203,15 @@ unsafe extern "system" fn ov_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
     }
 }
 
-fn menu(hwnd: HWND) {
-    // build with the bar borrowed, show it without (the menu runs its own message loop and the tick keeps running)
-    let Some((m, displays)) = with(|b| unsafe { b.build_menu() }) else { return };
-    let cmd = unsafe {
-        let mut pt = POINT { x: 0, y: 0 };
-        GetCursorPos(&mut pt);
-        SetForegroundWindow(hwnd);
-        let c = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, null());
-        PostMessageW(hwnd, WM_NULL, 0, 0);
-        DestroyMenu(m);
-        c as usize
-    };
-    if cmd == 0 { return; }
+pub fn startup() -> bool { with(|b| b.startup).unwrap_or(false) }
+
+/// Saves a new stat order and redraws.
+pub fn set_order(order: &[&str]) { settings::set_order(order); with(|b| b.tick()); }
+
+/// Runs a settings command (the panel's controls send these).
+pub fn command(cmd: usize) {
+    let hwnd = with(|b| b.hwnd).unwrap_or(null_mut());
+    let displays: Vec<String> = monitors().into_iter().map(|m| m.0).collect();
     if (ID_SHOW..ID_SHOW + SECTIONS.len()).contains(&cmd) {
         let key = SECTIONS[cmd - ID_SHOW].0;
         settings::set_show(key, !settings::show(key));
@@ -269,63 +265,6 @@ fn menu(hwnd: HWND) {
 impl Bar {
     fn g(&self, v: i32) -> i32 { (v as f32 * self.fonts.dpi as f32 / 96.0).round() as i32 } // design px -> this monitor's DPI
 
-    unsafe fn build_menu(&mut self) -> (HMENU, Vec<String>) {
-        let flag = |on: bool| if on { MF_CHECKED } else { MF_UNCHECKED };
-        let show = CreatePopupMenu();
-        for (i, (key, label)) in SECTIONS.iter().enumerate() { AppendMenuW(show, MF_STRING | flag(settings::show(key)), ID_SHOW + i, w(label).as_ptr()); }
-        // one entry per connected display, built each time so it is always current
-        let display = CreatePopupMenu();
-        let cur = settings::monitor();
-        AppendMenuW(display, MF_STRING | flag(cur.is_empty()), ID_DISPLAY, w("Main display").as_ptr());
-        self.displays.clear();
-        for (i, (dev, r, primary)) in monitors().into_iter().enumerate() {
-            let n = dev.trim_start_matches(r"\\.\DISPLAY");
-            let label = format!("Display {n}: {}×{}{}", r.right - r.left, r.bottom - r.top, if primary { " (main)" } else { "" });
-            AppendMenuW(display, MF_STRING | flag(cur == dev), ID_DISPLAY + 1 + i, w(&label).as_ptr());
-            self.displays.push(dev);
-        }
-        let style = CreatePopupMenu();
-        for (v, label) in [(settings::ICONS_AND_TEXT, "Icons and text"), (settings::ICONS, "Icons only"), (settings::TEXT, "Text only")] {
-            AppendMenuW(style, MF_STRING | flag(self.style == v), ID_STYLE + v as usize, w(label).as_ptr());
-        }
-        let mode = CreatePopupMenu();
-        AppendMenuW(mode, MF_STRING | flag(!self.oled), ID_MODE, w("Classic").as_ptr());
-        AppendMenuW(mode, MF_STRING | flag(self.oled), ID_MODE + 1, w("OLED").as_ptr());
-        AppendMenuW(mode, MF_SEPARATOR, 0, null());
-        AppendMenuW(mode, MF_STRING | flag(self.ov_on), ID_MODE + 2, w("Gaming overlay").as_ptr());
-        let layout = CreatePopupMenu();
-        for (v, label) in [(settings::GRID, "Grid"), (settings::TWO_LINE, "Two-line"), (settings::SLIM, "Slim")] {
-            AppendMenuW(layout, MF_STRING | flag(self.ov_layout == v), ID_MODE + 10 + v as usize, w(label).as_ptr());
-        }
-        let on = if self.ov_on { 0 } else { MF_GRAYED };
-        AppendMenuW(mode, MF_POPUP | on, layout as usize, w("Overlay layout").as_ptr());
-        AppendMenuW(mode, MF_STRING | on | flag(self.ov_locked), ID_MODE + 3, w("Lock overlay\tCtrl+Shift+L").as_ptr());
-        AppendMenuW(mode, MF_STRING | on, ID_MODE + 4, w("Reset overlay position").as_ptr());
-        // Arrange: the stats in their current order, each with Move left / Move right
-        let arrange = CreatePopupMenu();
-        let order = settings::order();
-        for (i, key) in order.iter().enumerate() {
-            let sub = CreatePopupMenu();
-            AppendMenuW(sub, MF_STRING | if i == 0 { MF_GRAYED } else { 0 }, ID_ORDER + 2 * i, w("Move left").as_ptr());
-            AppendMenuW(sub, MF_STRING | if i + 1 == order.len() { MF_GRAYED } else { 0 }, ID_ORDER + 2 * i + 1, w("Move right").as_ptr());
-            AppendMenuW(arrange, MF_POPUP, sub as usize, w(short_name(key)).as_ptr());
-        }
-        AppendMenuW(arrange, MF_SEPARATOR, 0, null());
-        AppendMenuW(arrange, MF_STRING, ID_ORDER + 99, w("Reset to default order").as_ptr());
-        let m = CreatePopupMenu();
-        AppendMenuW(m, MF_POPUP, show as usize, w("Show").as_ptr());
-        AppendMenuW(m, MF_POPUP, arrange as usize, w("Arrange").as_ptr());
-        AppendMenuW(m, MF_POPUP, style as usize, w("Style").as_ptr());
-        AppendMenuW(m, MF_POPUP, mode as usize, w("Mode").as_ptr());
-        AppendMenuW(m, MF_POPUP, display as usize, w("Display").as_ptr());
-        let installed = installer::is_installed_copy();
-        AppendMenuW(m, MF_STRING | flag(installed && self.startup) | if installed { 0 } else { MF_GRAYED }, ID_STARTUP, w("Start with Windows").as_ptr());
-        AppendMenuW(m, MF_SEPARATOR, 0, null());
-        AppendMenuW(m, MF_STRING, ID_UPDATE, w("Check for updates").as_ptr());
-        AppendMenuW(m, MF_SEPARATOR, 0, null());
-        AppendMenuW(m, MF_STRING, ID_EXIT, w("Exit").as_ptr());
-        (m, self.displays.clone())
-    }
 
     /// A tray notification (a toast on Windows 11).
     fn notify(&self, title: &str, text: &str) {
@@ -865,7 +804,7 @@ fn foreground_fullscreen_on(b: &RECT) -> bool {
 
 fn vram_pct(r: &Readings) -> Option<f32> { r.vram_used.zip(r.vram_total).filter(|(_, t)| *t > 0.0).map(|(u, t)| (100.0 * u / t).clamp(0.0, 100.0)) }
 
-fn short_name(key: &str) -> &'static str {
+pub(crate) fn short_name(key: &str) -> &'static str {
     match key { "Cpu" => "CPU", "Gpu" => "GPU", "Fps" => "FPS", "Net" => "Download / upload", "Ram" => "RAM", "Vram" => "VRAM", "Power" => "Power", _ => "Device batteries" }
 }
 

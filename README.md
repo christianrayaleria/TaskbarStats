@@ -60,7 +60,7 @@ TaskbarStats keeps itself up to date:
 
 - **Automatic.** Each time it starts, it checks GitHub once for a newer release. If there is one, it installs it and restarts, and a short message tells you which version you now have. It doesn't check again while it runs.
 - **Checked before it runs.** Every update is compared with the checksum GitHub publishes for it, and is only installed if they match.
-- **By hand.** Right-click the tray icon → **Check for updates**.
+- **By hand.** Click the tray icon → **Check for updates**.
 
 If an update can't be installed, for example because you're offline, a notification tells you and your current version keeps running.
 
@@ -75,31 +75,31 @@ If an update can't be installed, for example because you're offline, a notificat
 
 ## Using it
 
-Everything is in the **TaskbarStats icon** in the hidden-icons area (the **^** arrow next to the clock). Right-click it:
+Everything is in the **TaskbarStats icon** in the hidden-icons area (the **^** arrow next to the clock). Click it (left or right) to open the settings panel. It slides up from the tray, follows your Windows dark or light theme, and closes when you click outside it or press Esc:
 
-| Menu item | What it does |
+| Section | What's in it |
 |---|---|
-| **Show** | Pick which stats appear: CPU, GPU, download/upload, RAM, VRAM, FPS, power, device batteries |
-| **Arrange** | Change the order of the stats: each has **Move left** / **Move right**, plus **Reset to default order**. Default: CPU, GPU, FPS, download/upload, RAM, VRAM, power, batteries |
-| **Style** | Icons and text, Icons only, or Text only |
-| **Mode** | **Classic** (always shown) or **OLED** (fades out when you're not using the taskbar). Also **Gaming overlay** on/off, **Overlay layout** (Grid, Two-line, Slim), **Lock overlay** (Ctrl+Shift+L) and **Reset overlay position** |
-| **Display** | Pick which monitor shows the stats |
-| **Start with Windows** | Turn starting at sign-in on or off |
-| **Check for updates** | Check for a newer version now |
-| **Exit** | Close TaskbarStats |
+| **Stats** | One tile per stat (CPU, GPU, FPS, network, RAM, VRAM, power, batteries): click to show or hide it. **Reorder** opens a list you drag to change the order (Alt+↑/↓ with the keyboard), with **Reset to default**. Default: CPU, GPU, FPS, download/upload, RAM, VRAM, power, batteries |
+| **Appearance** | **Style**: Icons and text, Icons only, or Text only. **Mode**: **Classic** (always shown) or **OLED** (fades out when you're not using the taskbar) |
+| **Gaming overlay** | **Overlay in games** on/off, **Layout** (Grid, Two-line, Slim), **Locked** (also Ctrl+Shift+L) |
+| **General** | **Display**: which monitor shows the stats. **Start with Windows** on/off |
+| **Check for updates** | Check for a newer version now (shows the version you have) |
+| **Exit TaskbarStats** | Close TaskbarStats |
+
+Tiles cross-fade and give a soft press when clicked, switches slide, dropdowns ease in, and rows glide into place while you drag them (all of it off when Windows' *Animation effects* are off). The panel only exists while it's open, so it uses nothing the rest of the time. Tab and the arrow keys move between its controls; Enter or Space changes them.
 
 Other things worth knowing:
 
 - **Click-through:** the stats never get in the way. Clicks and right-clicks go straight to the taskbar underneath.
 - **Battery names:** hover over the TaskbarStats tray icon to see the full name of each battery device.
 - **Fits your taskbar:** the stats sit in the free space between your apps and the system tray. When space is tight, they switch from two rows to three compact rows. Only after that do they drop the least important columns, so they never cover your apps.
-- **Several monitors:** pick where the stats appear under **Display** (the main display by default). Each display uses its own taskbar and scaling.
+- **Several monitors:** pick where the stats appear under **General → Display** (the main display by default). Each display uses its own taskbar and scaling.
 - **Light and dark:** the text uses the Windows 11 taskbar font, and turns white or black to match your taskbar.
 - **Auto-hide:** if your taskbar auto-hides, the stats hide and appear with it, and the taskbar stays open while you point at them.
-- **Gaming overlay:** turn it on under **Mode → Gaming overlay**. While the app in front is drawing frames (a game), the stats move into a pill over the game and the taskbar stats hide; when you leave the game they come back. Pick **Grid** (default), **Two-line** or **Slim** under **Overlay layout**. Press **Ctrl+Shift+L** (or click the padlock) to unlock it, drag it where you want, then lock it again: locked, clicks go straight through to the game. It remembers where you put it. It's a normal window, nothing is injected into the game, and it can't show over games in exclusive fullscreen.
-- **OLED mode:** to protect OLED screens from burn-in, choose **Mode → OLED**. The stats fade out one second after the pointer leaves the taskbar, and fade back in as soon as it touches any part of the taskbar. While faded out, the app stops reading sensors and drawing, and only checks where the pointer is 4 times a second. Classic is the default.
+- **Gaming overlay:** turn it on with **Overlay in games** in the panel. While the app in front is drawing frames (a game), the stats move into a pill over the game and the taskbar stats hide; when you leave the game they come back. Pick **Grid** (default), **Two-line** or **Slim** under **Layout**. Press **Ctrl+Shift+L** (or click the padlock) to unlock it, drag it where you want, then lock it again: locked, clicks go straight through to the game. It remembers where you put it. It's a normal window, nothing is injected into the game, and it can't show over games in exclusive fullscreen.
+- **OLED mode:** to protect OLED screens from burn-in, choose **Mode → OLED** in the panel. The stats fade out one second after the pointer leaves the taskbar, and fade back in as soon as it touches any part of the taskbar. While faded out, the app stops reading sensors and drawing, and only checks where the pointer is 4 times a second. Classic is the default.
 - **Fullscreen:** the stats hide while a fullscreen game or video covers their monitor.
-- **FPS:** turn it on under **Show → FPS**. It works for DirectX 9 to 12, Vulkan and OpenGL games, only for the app in front, and uses nothing while it's off. Apps that draw from a helper process, such as browsers, aren't counted.
+- **FPS:** turn on its tile in the panel. It works for DirectX 9 to 12, Vulkan and OpenGL games, only for the app in front, and uses nothing while it's off. Apps that draw from a helper process, such as browsers, aren't counted.
 
 ---
 
@@ -119,7 +119,7 @@ Each stat can have its own small animated icon, drawn in the taskbar's text colo
 | **Mouse / keyboard / headset** | The device's outline fills with liquid to its battery level: green 100–50%, light green 49–21%, yellow 20–10%, red 9–0% |
 
 
-Pick how the stats look under **Style** in the tray menu: **Icons and text** (default), **Icons only**, or **Text only**. With Windows' *Animation effects* turned off, the icons stay still.
+Pick how the stats look under **Style** in the panel: **Icons and text** (default), **Icons only**, or **Text only**. With Windows' *Animation effects* turned off, the icons stay still.
 
 ### How each icon is calculated
 
@@ -216,7 +216,7 @@ Don't want a driver at all? Uninstall **PawnIO** from Installed apps. TaskbarSta
 | A Start menu shortcut | Start menu |
 | Start with Windows *(if ticked)* | Task Scheduler, task named `TaskbarStats` |
 | PawnIO driver *(only if missing)* | `C:\Program Files\PawnIO` |
-| Your **Show**, **Arrange**, **Style**, **Mode**, overlay and **Display** choices, the overlay's position, and the highest power seen (for the bolt) | `HKEY_CURRENT_USER\Software\TaskbarStats` |
+| Your panel choices (stats shown and their order, style, mode, overlay, display), the overlay's position, and the highest power seen (for the bolt) | `HKEY_CURRENT_USER\Software\TaskbarStats` |
 
 Nothing else: no background services, no tracking.
 
